@@ -1,5 +1,6 @@
 // Powered by OnSpace.AI
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { preserveUnknownFields } from './preserveUnknown';
 import { Layer } from '@/contexts/CanvasContext';
 
 export interface CanvasMeta {
@@ -97,7 +98,9 @@ export async function loadCanvas(id: string): Promise<CanvasData | null> {
 }
 
 export async function saveCanvas(data: CanvasData): Promise<void> {
-  await AsyncStorage.setItem(KEYS.CANVAS_DATA(data.meta.id), JSON.stringify(data));
+  const prev = await loadCanvas(data.meta.id);
+  const merged = preserveUnknownFields(data, prev);
+  await AsyncStorage.setItem(KEYS.CANVAS_DATA(merged.meta.id), JSON.stringify(merged));
   const metas = await getCanvasMetas();
   const idx = metas.findIndex(m => m.id === data.meta.id);
   if (idx >= 0) metas[idx] = data.meta;

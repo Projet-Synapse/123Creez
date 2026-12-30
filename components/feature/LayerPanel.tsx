@@ -9,6 +9,7 @@ import { View, StyleSheet, Text, Pressable, ScrollView, TextInput } from 'react-
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import { useCanvas } from '@/hooks/useCanvas';
+import { useTheme } from '@/hooks/useTheme';
 import { pickImageAsDataUrl } from '@/services/pickImage';
 import { fitContain } from '@/services/layerPanelLayout';
 import { CanvasArt } from '@/components/feature/CanvasArt';
@@ -32,10 +33,10 @@ function LayerThumbBase({ layer, contentWidth, contentHeight }: ThumbProps) {
   const fit = fitContain(contentWidth, contentHeight, THUMB - 4);
   // Contenu montré même si le calque est masqué ou transparent : la vignette
   // sert à reconnaître le calque ; l'état masqué est rendu par l'œil + un voile.
-  const { id, strokes, images, shapes, texts } = layer;
+  const { id, strokes, images, shapes, texts, raster } = layer;
   const shown = React.useMemo(
-    () => [{ id, strokes, images, shapes, texts, visible: true, opacity: 1 }],
-    [id, strokes, images, shapes, texts],
+    () => [{ id, strokes, images, shapes, texts, raster, visible: true, opacity: 1 }],
+    [id, strokes, images, shapes, texts, raster],
   );
   return (
     <View style={[styles.thumb, !layer.visible && styles.thumbHidden]}>
@@ -59,7 +60,7 @@ const sameThumb = (a: ThumbProps, b: ThumbProps) =>
   a.contentWidth === b.contentWidth && a.contentHeight === b.contentHeight
   && a.layer.id === b.layer.id && a.layer.visible === b.layer.visible
   && a.layer.strokes === b.layer.strokes && a.layer.images === b.layer.images
-  && a.layer.shapes === b.layer.shapes && a.layer.texts === b.layer.texts;
+  && a.layer.shapes === b.layer.shapes && a.layer.texts === b.layer.texts && a.layer.raster === b.layer.raster;
 
 const LayerThumb = React.memo(LayerThumbBase, sameThumb);
 
@@ -76,10 +77,12 @@ interface Props {
 const LayerPanel: React.FC<Props> = ({ onClose, contentWidth, contentHeight, maxHeight }) => {
   const {
     layers, layerGroups, activeLayerId, setActiveLayerId,
-    addLayer, addPhotoLayer, setActiveTool, removeLayer, toggleLayerVisibility, setLayerOpacity, clearLayer,
+    addLayer, mergeLayerDown, addPhotoLayer, setActiveTool, removeLayer, toggleLayerVisibility, setLayerOpacity, clearLayer,
     addLayerGroup, renameLayerGroup, removeLayerGroup, toggleGroupCollapsed,
     setLayerGroup, toggleGroupVisibility,
   } = useCanvas();
+  const { settings, updateSettings } = useTheme();
+  const pixelMode = settings.experimentalPixelLayers === true;
   const [renamingGroup, setRenamingGroup] = React.useState<string | null>(null);
   const [groupName, setGroupName] = React.useState('');
   const [addMenu, setAddMenu] = React.useState(false);
@@ -118,6 +121,11 @@ const LayerPanel: React.FC<Props> = ({ onClose, contentWidth, contentHeight, max
           >
             {layer.name}
           </Text>
+          {layer.raster ? (
+            <Text style={styles.kindBadgePx}>PX</Text>
+          ) : layer.kind === 'vector' ? (
+            <Text style={styles.kindBadgeVec}>VEC</Text>
+          ) : null}
         </Pressable>
 
         <Pressable
@@ -132,7 +140,17 @@ const LayerPanel: React.FC<Props> = ({ onClose, contentWidth, contentHeight, max
             color={layer.visible ? Colors.textSecondary : Colors.textMuted}
           />
         </Pressable>
-        <Pressable
+        {layers.findIndex(l => l.id === layer.id) > 0 && (
+          <Pressable
+            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.6 }]}
+            onPress={() => mergeLayerDown(layer.id)}
+            hitSlop={4}
+            accessibilityLabel="Fusionner vers le bas"
+          >
+            <MaterialCommunityIcons name="layers-minus" size={17} color={Colors.textSecondary} />
+          </Pressable>
+        )}
+                <Pressable
           style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.6 }]}
           onPress={() => clearLayer(layer.id)}
           hitSlop={4}
@@ -201,7 +219,19 @@ const LayerPanel: React.FC<Props> = ({ onClose, contentWidth, contentHeight, max
         <View style={styles.addMenu}>
           <Pressable style={styles.addMenuItem} onPress={() => { setAddMenu(false); addLayer('raster'); }}>
             <MaterialCommunityIcons name="brush" size={16} color={Colors.accent} />
-            <Text style={styles.addMenuText}>Calque normal</Text>
+            <Text style={styles.addMenuText}>{pixelMode ? 'Calque pixel (normal)' : 'Calque normal'}</Text>
+          </Pressable>
+          <Pressable
+            style={styles.addMenuItem}
+            onPress={() => updateSettings({ experimentalPixelLayers: !pixelMode })}
+            accessibilityLabel="Activer ou désactiver les calques en pixels"
+          >
+            <MaterialCommunityIcons
+              name={pixelMode ? 'checkbox-marked-outline' : 'checkbox-blank-outline'}
+              size={16}
+              color={pixelMode ? Colors.accent : Colors.textMuted}
+            />
+            <Text style={styles.addMenuText}>Mode pixels (expérimental)</Text>
           </Pressable>
           <Pressable style={styles.addMenuItem} onPress={() => { setAddMenu(false); addLayer('vector'); }}>
             <MaterialCommunityIcons name="vector-curve" size={16} color={Colors.accent} />
@@ -340,6 +370,8 @@ const LayerPanel: React.FC<Props> = ({ onClose, contentWidth, contentHeight, max
 };
 
 const styles = StyleSheet.create({
+  kindBadgePx: { fontSize: 9, fontWeight: '700', color: '#0d0d0d', backgroundColor: Colors.accent, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 3, marginLeft: 4 },
+  kindBadgeVec: { fontSize: 9, fontWeight: '700', color: Colors.textSecondary, backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 3, marginLeft: 4 },
   card: {
     // Fond sombre 123Créez semi-transparent : la toile reste devinable dessous.
     backgroundColor: 'rgba(20,20,20,0.92)',

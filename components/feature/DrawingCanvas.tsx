@@ -1,4 +1,5 @@
 // Powered by OnSpace.AI
+import { LiveStrokeOverlay } from '@/components/feature/LiveStrokeOverlay';
 import React, { useCallback, useEffect, useRef, useState, forwardRef, useImperativeHandle, useMemo } from 'react';
 import {
   View, StyleSheet, PanResponder, GestureResponderEvent, Platform,
@@ -127,7 +128,7 @@ function CheckerBg({ width, height }: { width: number; height: number }) {
 // ─── DrawingCanvas ────────────────────────────────────────────────────────────
 const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, onZoomChange, transparentBg, contentSize, chromeInsetLeft = 0 }, ref) => {
   const {
-    layers, currentStroke, beginStroke, continueStroke, endStroke, cancelStroke, cancelLasso,
+    layers, currentStroke, liveStrokeRef, subscribeLiveStroke, beginStroke, continueStroke, endStroke, cancelStroke, cancelLasso,
     undo, redo,
     fillLayer, activeTool, activeLayerId, activeColor,
     selection, currentLassoPoints,
@@ -253,6 +254,8 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
   // Pointeurs actifs (web / écran tactile) : un 2e doigt n'apparaît pas
   // toujours dans `touches` du PanResponder.
   const activePointers = useRef(new Set<number>());
+  const lastPointerType = useRef<string>('mouse');
+  const lastPenPressure = useRef<number | undefined>(undefined);
   // Commit différé : sur Android, poser le 2e doigt déclenche parfois un
   // `release` du 1er geste *avant* le grant à deux doigts. On attend un
   // court instant pour pouvoir encore jeter le fragment.
@@ -725,8 +728,8 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
     pendingStroke.current = null;
     if (!p) return;
     strokePhase.current = 'confirmed';
-    beginStrokeRef.current(p.points[0].x, p.points[0].y, paintScaleRef.current);
-    for (let i = 1; i < p.points.length; i++) continueStrokeRef.current(p.points[i].x, p.points[i].y);
+    beginStrokeRef.current(p.points[0].x, p.points[0].y, paintScaleRef.current, lastPenPressure.current);
+    for (let i = 1; i < p.points.length; i++) continueStrokeRef.current(p.points[i].x, p.points[i].y, lastPenPressure.current);
   }
 
   const panResponder = useRef(
@@ -872,7 +875,8 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
         }
 
         if (tool === 'fill') {
-          fillLayerRef.current(activeLayerIdRef.current, activeColorRef.current);
+          const c = toCanvasCoords(pageX, pageY);
+          fillLayerRef.current(activeLayerIdRef.current, activeColorRef.current, c.x, c.y);
           return;
         }
 
@@ -921,7 +925,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
           strokePhase.current = 'pending';
         } else {
           strokePhase.current = 'confirmed';
-          beginStrokeRef.current(c.x, c.y, paintScaleRef.current);
+          beginStrokeRef.current(c.x, c.y, paintScaleRef.current, lastPenPressure.current);
         }
         // Appui long → pipette (outils de tracé uniquement).
         clearLongPressRef.current();
@@ -1127,7 +1131,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
           else if (gate === 'cancel') { pendingStroke.current = null; strokePhase.current = null; }
           return;
         }
-        continueStrokeRef.current(c.x, c.y);
+        continueStrokeRef.current(c.x, c.y, lastPenPressure.current);
       },
 
       onPanResponderRelease: () => {
@@ -1501,13 +1505,22 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
         });
       }}
       onPointerDown={(e) => {
-        activePointers.current.add(e.nativeEvent.pointerId);
+        const ne = e.nativeEvent as unknown as { pointerId: number; pointerType?: string; pressure?: number };
+        lastPointerType.current = ne.pointerType ?? 'mouse';
+        lastPenPressure.current = ne.pointerType === 'pen' && typeof ne.pressure === 'number' && ne.pressure > 0 ? ne.pressure : undefined;
+        activePointers.current.add(ne.pointerId);
         if (activePointers.current.size >= 2) {
           gestureInfo.current.maxTouches = Math.max(gestureInfo.current.maxTouches, activePointers.current.size);
           discardInProgressStroke();
         }
       }}
-      onPointerUp={(e) => { activePointers.current.delete(e.nativeEvent.pointerId); }}
+      onPointerMove={(e) => {
+        const ne = e.nativeEvent as unknown as { pointerType?: string; pressure?: number };
+        if (ne.pointerType === 'pen' && typeof ne.pressure === 'number' && ne.pressure > 0) {
+          lastPenPressure.current = ne.pressure;
+        }
+      }}
+      onPointerUp={(e) => { activePointers.current.delete(e.nativeEvent.pointerId); lastPenPressure.current = undefined; }}
       onPointerCancel={(e) => { activePointers.current.delete(e.nativeEvent.pointerId); }}
       {...panResponder.panHandlers}
     >
@@ -1590,6 +1603,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
                   width={contentW}
                   height={contentH}
                   variant={layer.id}
+                  pixelated={settings.zoomRendering === 'pixelated'}
                 />
               );
             }
@@ -1674,6 +1688,16 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
             />
           )}
         </Svg>
+        <LiveStrokeOverlay
+          width={width}
+          height={height}
+          contentW={contentW}
+          contentH={contentH}
+          liveStrokeRef={liveStrokeRef}
+          subscribe={subscribeLiveStroke}
+          pressureCurve={settings.pressureCurve}
+          pixelated={settings.zoomRendering === 'pixelated'}
+        />
         </View>
       </Animated.View>
       </Animated.View>

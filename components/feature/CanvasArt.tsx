@@ -25,6 +25,7 @@ interface LayerLike {
   images?: (LayerImage & { angle?: number })[];
   shapes?: { id: string; kind: 'line' | 'rect' | 'ellipse'; x: number; y: number; w: number; h: number; color: string; size: number; opacity: number; fill: boolean }[];
   texts?: { id: string; x: number; y: number; value: string; size: number; color: string; opacity: number }[];
+  raster?: { tile: number; tiles?: Record<string, string> };
 }
 
 interface CanvasArtProps {
@@ -53,6 +54,7 @@ interface CanvasArtProps {
   /** 'slice' (remplit, rogne) ou 'meet' (entier visible) pour l'échelle du
       viewBox — les vignettes des cartes utilisent 'meet'. */
   preserveAspect?: 'slice' | 'meet' | 'none';
+  pixelated?: boolean;
 }
 
 /** Renders background fill rects + all stroke layers (eraser-aware via SVG
@@ -62,6 +64,7 @@ export function CanvasArt({
   contentWidth, contentHeight,
   translate = { x: 0, y: 0 }, includeFill = true, maskId, bg = null,
   preserveAspect = 'slice',
+  pixelated = false,
 }: CanvasArtProps) {
   const dx = translate.x;
   const dy = translate.y;
@@ -147,7 +150,24 @@ export function CanvasArt({
             />
           );
         })}
-        {/* Formes géométriques (outil Formes), sous les traits. */}
+        {/* Calque pixel : une image PNG par tuile de 256 px. */}
+        {layer.raster?.tiles && Object.entries(layer.raster.tiles).map(([k, url]) => {
+          if (!url) return null;
+          const [tx, ty] = k.split(',').map(Number);
+          const t = layer.raster!.tile || 256;
+          return (
+            <SvgImage
+              key={`px-${k}`}
+              href={{ uri: url }}
+              x={tx * t + dx}
+              y={ty * t + dy}
+              width={t}
+              height={t}
+              preserveAspectRatio="none"
+            />
+          );
+        })}
+                {/* Formes géométriques (outil Formes), sous les traits. */}
         {(layer.shapes ?? []).map(sh => {
           if (sh.kind === 'line') {
             return (

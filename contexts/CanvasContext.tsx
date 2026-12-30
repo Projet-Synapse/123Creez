@@ -1,10 +1,16 @@
 // Powered by OnSpace.AI
 import React, {
-  createContext, useState, useCallback,
+  createContext, useState, useCallback, useMemo,
   ReactNode, useRef,
 } from 'react';
 import { useTheme } from '@/hooks/useTheme';
 import { splitStrokesByPolygon, Point, distanceToStroke } from '@/services/selectionService';
+import {
+  RasterState, createRasterState, applyStrokeToRaster, applyFloodFillToRaster,
+  rasterizeStrokesIntoRaster, mergeRasterStates, sampleRasterStatePixel, primeRasterCache,
+} from '@/services/rasterState';
+import { rgbaToHex } from '@/services/rasterTiles';
+import { tileCodec } from '@/services/rasterCodec';
 
 /** Forme géométrique posée par l'outil Formes (rendu SVG dédié, pas un
     trait quadratique). x/y/w/h = boîte englobante en coordonnées toile. */
@@ -63,6 +69,8 @@ export interface Layer {
       calques). Champ JSON optionnel : aucune migration, ignoré par les
       anciennes versions. */
   kind?: LayerKind;
+  /** Calque « normal » en pixels (tuiles 256 px, moteur expérimental). */
+  raster?: RasterState;
 }
 
 export type LayerKind = 'raster' | 'vector' | 'photo';
@@ -75,7 +83,7 @@ export interface LayerGroup {
 
 export interface StrokePath {
   id: string;
-  points: { x: number; y: number }[];
+  points: { x: number; y: number; pressure?: number }[];
   color: string;
   size: number;
   opacity: number;
@@ -103,6 +111,8 @@ interface CanvasContextType {
   history: Layer[][];
   redoStack: Layer[][];
   currentStroke: StrokePath | null;
+  liveStrokeRef: React.MutableRefObject<StrokePath | null>;
+  subscribeLiveStroke: (fn: () => void) => () => void;
   isDirty: boolean;
   canvasId: string | null;
   selection: Selection | null;
@@ -120,10 +130,10 @@ interface CanvasContextType {
       was applied so callers can persist immediately, null otherwise. */
   commitSelection: () => Layer[] | null;
 
-  beginStroke: (x: number, y: number, sizeScale?: number) => void;
+  beginStroke: (x: number, y: number, sizeScale?: number, pressure?: number) => void;
   cancelStroke: () => void;
   cancelLasso: () => void;
-  continueStroke: (x: number, y: number) => void;
+  continueStroke: (x: number, y: number, pressure?: number) => void;
   endStroke: () => void;
 
   // Lasso
@@ -135,6 +145,8 @@ interface CanvasContextType {
   moveSelection: (dx: number, dy: number) => void;
 
   addLayer: (kind?: LayerKind) => void;
+  setDocSize: (w: number, h: number) => void;
+  mergeLayerDown: (id: string) => void;
   /** Nouveau calque « photo » contenant l'image (référence), activé. */
   addPhotoLayer: (src: string, width: number, height: number) => void;
   removeLayer: (id: string) => void;
@@ -158,7 +170,7 @@ interface CanvasContextType {
   snapshotHistory: () => void;
   clearCanvas: () => void;
   clearLayer: (id: string) => void;
-  fillLayer: (layerId: string, color: string) => void;
+  fillLayer: (layerId: string, color: string, x?: number, y?: number) => void;
   /** Outil Formes : pose une forme sur le calque actif. */
   addShape: (kind: 'line' | 'rect' | 'ellipse', x: number, y: number, w: number, h: number) => void;
   /** Outil Mesure > « Tracer » : segments droits nets (pas de stabilisateur),
@@ -186,6 +198,23 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   // 0 = le trait suit le doigt brut ; 100 = très lissé (et légèrement retardé).
   const stabilizer = Math.max(0, Math.min(100, settings.strokeStabilizer ?? 0));
   const smoothPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pixelLayersRef = useRef(false);
+  pixelLayersRef.current = settings.experimentalPixelLayers === true;
+  const pressureCurveRef = useRef('linear');
+  pressureCurveRef.current = settings.pressureCurve ?? 'linear';
+  const docSizeRef = useRef({ w: 1080, h: 1920 });
+  const setDocSize = useCallback((w: number, h: number) => {
+    if (w > 0 && h > 0) docSizeRef.current = { w: Math.round(w), h: Math.round(h) };
+  }, []);
+  const liveStrokeRef = useRef<StrokePath | null>(null);
+  const liveListenersRef = useRef(new Set<() => void>());
+  const notifyLiveStroke = useCallback(() => {
+    for (const fn of liveListenersRef.current) fn();
+  }, []);
+  const subscribeLiveStroke = useCallback((fn: () => void) => {
+    liveListenersRef.current.add(fn);
+    return () => { liveListenersRef.current.delete(fn); };
+  }, []);
   const lastRawPointRef = useRef<{ x: number; y: number } | null>(null);
   const [canvasId, setCanvasId] = useState<string | null>(null);
   const [layers, setLayers] = useState<Layer[]>(createDefaultLayers());
@@ -266,8 +295,15 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     setActiveLayerId(newActiveLayerId);
     setHistory([]);
     setRedoStack([]);
+    liveStrokeRef.current = null;
+    notifyLiveStroke();
     setCurrentStroke(null);
     setIsDirty(false);
+    for (const l of newLayers) {
+      if (l.raster && Object.keys(l.raster.tiles ?? {}).length > 0) {
+        primeRasterCache(l.raster, tileCodec).catch(() => {});
+      }
+    }
     setSelection(null);
     setCurrentLassoPoints([]);
   }, []);
@@ -277,83 +313,106 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   // ait déjà demandé le commit).
   const discardStrokeRef = useRef(false);
 
-  const beginStroke = useCallback((x: number, y: number, sizeScale = 1) => {
+  const rasterQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const enqueueRasterOp = useCallback((op: () => Promise<void>) => {
+    rasterQueueRef.current = rasterQueueRef.current.then(op).catch(e => {
+      console.warn('[pixels] opération non appliquée', e);
+    });
+  }, []);
+
+  const commitRasterStroke = useCallback((layerId: string, stroke: StrokePath) => {
+    enqueueRasterOp(async () => {
+      const layer = layersRef.current.find(l => l.id === layerId);
+      if (!layer?.raster) return;
+      const next = await applyStrokeToRaster(layer.raster, stroke, tileCodec, pressureCurveRef.current);
+      if (next === layer.raster) return;
+      setLayers(ls => {
+        saveHistory(ls);
+        return ls.map(l => (l.id === layerId ? { ...l, raster: next } : l));
+      });
+      markDirty();
+    });
+  }, [enqueueRasterOp, saveHistory, markDirty]);
+
+  const beginStroke = useCallback((x: number, y: number, sizeScale = 1, pressure?: number) => {
     discardStrokeRef.current = false;
     smoothPointRef.current = { x, y };
     lastRawPointRef.current = { x, y };
     if (activeTool === 'fill' || activeTool === 'lasso' || activeTool === 'move' || activeTool === 'pick' || activeTool === 'eyedropper' || activeTool === 'rectselect' || activeTool === 'shape' || activeTool === 'text' || activeTool === 'transform') return;
-    // Painting while a lasso move is floating would render the new stroke
-    // half-shifted — finalize the move first.
     commitSelection();
     const id = `stroke-${++strokeIdRef.current}`;
+    const pt = pressure != null ? { x, y, pressure } : { x, y };
     const stroke: StrokePath = {
       id,
-      points: [{ x, y }],
+      points: [pt],
       color: activeTool === 'eraser' ? '#eraser' : activeColor,
-      // size en px de TOILE : l'écran passe un facteur (zone → toile) pour
-      // que le trait ait la même épaisseur relative sur tous les appareils.
       size: Math.max(0.5, brushSize * sizeScale),
       opacity: brushOpacity,
       tool: activeTool,
       layerId: activeLayerId,
     };
-    setCurrentStroke(stroke);
-  }, [activeTool, activeColor, brushSize, brushOpacity, activeLayerId, commitSelection]);
+    liveStrokeRef.current = stroke;
+    notifyLiveStroke();
+  }, [activeTool, activeColor, brushSize, brushOpacity, activeLayerId, commitSelection, notifyLiveStroke]);
 
-  const continueStroke = useCallback((x: number, y: number) => {
+  const continueStroke = useCallback((x: number, y: number, pressure?: number) => {
+    const stroke = liveStrokeRef.current;
+    if (!stroke) return;
     lastRawPointRef.current = { x, y };
     if (stabilizer > 0) {
-      // Lissage exponentiel : le point stocké court après le doigt d'autant
-      // plus lentement que le stabilisateur est haut.
       const a = 1 - stabilizer / 100;
       const sp = smoothPointRef.current ?? { x, y };
       smoothPointRef.current = { x: sp.x + (x - sp.x) * a, y: sp.y + (y - sp.y) * a };
       const p = smoothPointRef.current;
-      setCurrentStroke(prev => prev ? { ...prev, points: [...prev.points, p] } : null);
-      return;
+      stroke.points.push(pressure != null ? { x: p.x, y: p.y, pressure } : { x: p.x, y: p.y });
+    } else {
+      stroke.points.push(pressure != null ? { x, y, pressure } : { x, y });
     }
-    setCurrentStroke(prev => prev ? { ...prev, points: [...prev.points, { x, y }] } : null);
-  }, [stabilizer]);
+    notifyLiveStroke();
+  }, [stabilizer, notifyLiveStroke]);
 
-  // Jette le trait/lasso EN COURS sans le committer — utilisé quand un
-  // deuxième doigt transforme le geste en pinch/pan (le fragment tracé ne
-  // doit pas rester sur la toile).
   const cancelStroke = useCallback(() => {
     discardStrokeRef.current = true;
-    setCurrentStroke(null);
+    liveStrokeRef.current = null;
+    notifyLiveStroke();
     smoothPointRef.current = null;
     lastRawPointRef.current = null;
-  }, []);
+  }, [notifyLiveStroke]);
 
   const cancelLasso = useCallback(() => {
     setCurrentLassoPoints([]);
   }, []);
 
   const endStroke = useCallback(() => {
-    if (discardStrokeRef.current) {
-      setCurrentStroke(null);
+    const prev = liveStrokeRef.current;
+    liveStrokeRef.current = null;
+    notifyLiveStroke();
+    if (discardStrokeRef.current || !prev || prev.points.length === 0) return;
+    const lastRaw = lastRawPointRef.current;
+    let finalStroke = prev;
+    if (lastRaw && stabilizer > 0 && prev.points.length > 0) {
+      const lastP = prev.points[prev.points.length - 1].pressure;
+      finalStroke = {
+        ...prev,
+        points: [...prev.points, lastP != null ? { ...lastRaw, pressure: lastP } : lastRaw],
+      };
+    }
+    const target = layersRef.current.find(l => l.id === activeLayerId);
+    if (target?.raster && pixelLayersRef.current
+      && (finalStroke.tool === 'brush' || finalStroke.tool === 'pencil' || finalStroke.tool === 'eraser')) {
+      commitRasterStroke(activeLayerId, finalStroke);
       return;
     }
-    const lastRaw = lastRawPointRef.current;
-    setCurrentStroke(prev => {
-      if (discardStrokeRef.current || !prev || prev.points.length === 0) return null;
-      // Stabilisateur actif : la fin du trait rejoint le vrai dernier point
-      // du doigt (l'EMA retarde sinon, laissant le geste « inachevé »).
-      if (lastRaw && stabilizer > 0 && prev.points.length > 0) {
-        prev = { ...prev, points: [...prev.points, lastRaw] };
-      }
-      setLayers(layers => {
-        saveHistory(layers);
-        return layers.map(layer =>
-          layer.id === activeLayerId
-            ? { ...layer, strokes: [...layer.strokes, prev] }
-            : layer
-        );
-      });
-      markDirty();
-      return null;
+    setLayers(layers => {
+      saveHistory(layers);
+      return layers.map(layer =>
+        layer.id === activeLayerId
+          ? { ...layer, strokes: [...layer.strokes, finalStroke] }
+          : layer
+      );
     });
-  }, [activeLayerId, saveHistory, markDirty, stabilizer]);
+    markDirty();
+  }, [activeLayerId, saveHistory, markDirty, stabilizer, commitRasterStroke, notifyLiveStroke]);
 
   // ─── Lasso ───────────────────────────────────────────────────────────
   const beginLasso = useCallback((x: number, y: number) => {
@@ -455,6 +514,10 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     for (let li = layersRef.current.length - 1; li >= 0; li--) {
       const layer = layersRef.current[li];
       if (!layer.visible) continue;
+      if (layer.raster) {
+        const px = sampleRasterStatePixel(layer.raster, x, y);
+        if (px && px.a > 0) return rgbaToHex(px);
+      }
       for (let si = layer.strokes.length - 1; si >= 0; si--) {
         const stroke = layer.strokes[si];
         if (stroke.tool === 'fill' || stroke.tool === 'eraser') continue;
@@ -506,8 +569,23 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     markDirty();
   }, [markDirty]);
 
-  const fillLayer = useCallback((layerId: string, color: string) => {
+  const fillLayer = useCallback((layerId: string, color: string, x?: number, y?: number) => {
     commitSelection();
+    const target = layersRef.current.find(l => l.id === layerId);
+    if (target?.raster && pixelLayersRef.current && x != null && y != null) {
+      enqueueRasterOp(async () => {
+        const cur = layersRef.current.find(l => l.id === layerId);
+        if (!cur?.raster) return;
+        const next = await applyFloodFillToRaster(cur.raster, x, y, color, brushOpacity, tileCodec);
+        if (next === cur.raster) return;
+        setLayers(ls => {
+          saveHistory(ls);
+          return ls.map(l => (l.id === layerId ? { ...l, raster: next } : l));
+        });
+        markDirty();
+      });
+      return;
+    }
     const id = `stroke-fill-${++strokeIdRef.current}`;
     const fillStroke: StrokePath = {
       id, points: [{ x: -1, y: -1 }], color,
@@ -520,7 +598,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       );
     });
     markDirty();
-  }, [brushOpacity, saveHistory, markDirty, commitSelection]);
+  }, [brushOpacity, saveHistory, markDirty, commitSelection, enqueueRasterOp]);
 
 
   /** Outil Formes : pose une forme (contour) sur le calque actif. La ligne
@@ -651,18 +729,90 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   }, [saveHistory, markDirty]);
 
   const clearLayer = useCallback((id: string) => {
-    setLayers(prev => { saveHistory(prev); return prev.map(l => l.id === id ? { ...l, strokes: [] } : l); });
+    setLayers(prev => {
+      saveHistory(prev);
+      return prev.map(l => l.id === id
+        ? { ...l, strokes: [], raster: l.raster ? createRasterState(l.raster.w, l.raster.h) : undefined }
+        : l);
+    });
     markDirty();
   }, [saveHistory, markDirty]);
 
   const addLayer = useCallback((kind: LayerKind = 'raster') => {
     const id = `layer-${++layerIdRef.current}`;
     const label = kind === 'vector' ? 'Vectoriel' : 'Calque';
-    const newLayer: Layer = { id, name: `${label} ${layerIdRef.current}`, visible: true, opacity: 1, strokes: [], kind };
+    const newLayer: Layer = {
+      id, name: `${label} ${layerIdRef.current}`, visible: true, opacity: 1, strokes: [], kind,
+      ...(kind === 'raster' && pixelLayersRef.current
+        ? { raster: createRasterState(docSizeRef.current.w, docSizeRef.current.h) }
+        : {}),
+    };
     setLayers(prev => { saveHistory(prev); return [...prev, newLayer]; });
     setActiveLayerId(id);
     markDirty();
   }, [saveHistory, markDirty]);
+
+  const mergeLayerDown = useCallback((id: string) => {
+    const cur = layersRef.current;
+    const idx = cur.findIndex(l => l.id === id);
+    if (idx <= 0) return;
+    const lower = cur[idx - 1];
+    if (lower.raster) {
+      enqueueRasterOp(async () => {
+        const snap = layersRef.current;
+        const i = snap.findIndex(l => l.id === id);
+        if (i <= 0) return;
+        const up = snap[i];
+        const low = snap[i - 1];
+        if (!low.raster) return;
+        let nextRaster = low.raster;
+        if (up.strokes.length > 0) {
+          const scaled = up.opacity < 1
+            ? up.strokes.map(st => ({ ...st, opacity: st.opacity * up.opacity }))
+            : up.strokes;
+          nextRaster = await rasterizeStrokesIntoRaster(nextRaster, scaled, tileCodec, pressureCurveRef.current);
+        }
+        if (up.raster) {
+          nextRaster = await mergeRasterStates(nextRaster, up.raster, up.opacity, tileCodec);
+        }
+        setLayers(ls => {
+          saveHistory(ls);
+          const pos = ls.findIndex(l => l.id === id);
+          if (pos <= 0) return ls;
+          const target = ls[pos - 1];
+          const merged: Layer = {
+            ...target,
+            raster: nextRaster,
+            images: [...(target.images ?? []), ...(up.images ?? [])],
+            shapes: [...(target.shapes ?? []), ...(up.shapes ?? [])],
+            texts: [...(target.texts ?? []), ...(up.texts ?? [])],
+          };
+          return [...ls.slice(0, pos - 1), merged, ...ls.slice(pos + 1)];
+        });
+        setActiveLayerId(low.id);
+        markDirty();
+      });
+      return;
+    }
+    setLayers(ls => {
+      const pos = ls.findIndex(l => l.id === id);
+      if (pos <= 0) return ls;
+      saveHistory(ls);
+      const up = ls[pos];
+      const low = ls[pos - 1];
+      const merged: Layer = {
+        ...low,
+        strokes: [...low.strokes, ...up.strokes],
+        images: [...(low.images ?? []), ...(up.images ?? [])],
+        shapes: [...(low.shapes ?? []), ...(up.shapes ?? [])],
+        texts: [...(low.texts ?? []), ...(up.texts ?? [])],
+        ...(up.raster ? { raster: up.raster } : {}),
+      };
+      return [...ls.slice(0, pos - 1), merged, ...ls.slice(pos + 1)];
+    });
+    setActiveLayerId(lower.id);
+    markDirty();
+  }, [enqueueRasterOp, saveHistory, markDirty]);
 
   const addPhotoLayer = useCallback((src: string, width: number, height: number) => {
     const id = `layer-${++layerIdRef.current}`;
@@ -701,23 +851,41 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     markDirty();
   }, [markDirty]);
 
+  const value = useMemo<CanvasContextType>(() => ({
+    layers, layerGroups, activeLayerId, activeTool, activeColor,
+    brushSize, brushOpacity, history, redoStack, currentStroke,
+    liveStrokeRef, subscribeLiveStroke,
+    isDirty, canvasId, selection, currentLassoPoints,
+    setActiveTool, setActiveColor, setBrushSize, setBrushOpacity,
+    setActiveLayerId, setSelection, clearSelection, commitSelection,
+    beginStroke, continueStroke, endStroke, cancelStroke, cancelLasso,
+    addShape, addLines, addText, transformLayerImage,
+    beginLasso, continueLasso, endLasso,
+    moveSelection,
+    addLayer, setDocSize, mergeLayerDown, addPhotoLayer, removeLayer, toggleLayerVisibility, setLayerOpacity,
+    pickLayerAt, eyedropColor, addLayerGroup, renameLayerGroup, removeLayerGroup,
+    toggleGroupCollapsed, setLayerGroup, toggleGroupVisibility,
+    undo, redo, snapshotHistory, clearCanvas, clearLayer, fillLayer,
+    loadLayers, markClean,
+  }), [
+    layers, layerGroups, activeLayerId, activeTool, activeColor,
+    brushSize, brushOpacity, history, redoStack, currentStroke,
+    subscribeLiveStroke,
+    isDirty, canvasId, selection, currentLassoPoints,
+    clearSelection, commitSelection,
+    beginStroke, continueStroke, endStroke, cancelStroke, cancelLasso,
+    addShape, addLines, addText, transformLayerImage,
+    beginLasso, continueLasso, endLasso,
+    moveSelection,
+    addLayer, setDocSize, mergeLayerDown, addPhotoLayer, removeLayer, toggleLayerVisibility, setLayerOpacity,
+    pickLayerAt, eyedropColor, addLayerGroup, renameLayerGroup, removeLayerGroup,
+    toggleGroupCollapsed, setLayerGroup, toggleGroupVisibility,
+    undo, redo, snapshotHistory, clearCanvas, clearLayer, fillLayer,
+    loadLayers, markClean,
+  ]);
+
   return (
-    <CanvasContext.Provider value={{
-      layers, layerGroups, activeLayerId, activeTool, activeColor,
-      brushSize, brushOpacity, history, redoStack, currentStroke,
-      isDirty, canvasId, selection, currentLassoPoints,
-      setActiveTool, setActiveColor, setBrushSize, setBrushOpacity,
-      setActiveLayerId, setSelection, clearSelection, commitSelection,
-      beginStroke, continueStroke, endStroke, cancelStroke, cancelLasso,
-      addShape, addLines, addText, transformLayerImage,
-      beginLasso, continueLasso, endLasso,
-      moveSelection,
-      addLayer, addPhotoLayer, removeLayer, toggleLayerVisibility, setLayerOpacity,
-      pickLayerAt, eyedropColor, addLayerGroup, renameLayerGroup, removeLayerGroup,
-      toggleGroupCollapsed, setLayerGroup, toggleGroupVisibility,
-      undo, redo, snapshotHistory, clearCanvas, clearLayer, fillLayer,
-      loadLayers, markClean,
-    }}>
+    <CanvasContext.Provider value={value}>
       {children}
     </CanvasContext.Provider>
   );

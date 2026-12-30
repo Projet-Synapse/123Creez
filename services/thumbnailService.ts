@@ -99,7 +99,19 @@ export function buildCanvasSvg(
     const group = `<g opacity="${layer.opacity}">${inner}</g>`;
     body.push(group);
 
-    // Textes : au-dessus des traits du calque.
+    // Tuiles pixel du calque (moteur de pixels).
+    if (layer.raster?.tiles) {
+      const t = layer.raster.tile || 256;
+      const tileImgs = Object.entries(layer.raster.tiles)
+        .filter(([, url]) => typeof url === 'string' && url.length > 0)
+        .map(([k, url]) => {
+          const [tx, ty] = k.split(',').map(Number);
+          return `<image href="${url}" x="${tx * t}" y="${ty * t}" width="${t}" height="${t}" preserveAspectRatio="none"/>`;
+        })
+        .join('');
+      if (tileImgs) body.push(`<g opacity="${layer.opacity}">${tileImgs}</g>`);
+    }
+        // Textes : au-dessus des traits du calque.
     for (const t of layer.texts ?? []) {
       body.push(`<text x="${t.x}" y="${t.y}" fill="${t.color}" fill-opacity="${t.opacity}" font-size="${t.size}" font-family="sans-serif">${t.value.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`);
     }

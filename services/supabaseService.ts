@@ -23,6 +23,7 @@ import {
 import { toMs, decideCanvas, retryDelayMs, isPermanentSyncError, conflictCopyName } from '@/services/syncDecide';
 import { logSync, setSyncStatus, getPause, setPause, clearPause } from '@/services/syncLog';
 import { LayerGroup } from '@/contexts/CanvasContext';
+import { stripRasterTiles, keepLocalRasterTiles } from '@/services/rasterState';
 
 const CONFIG_KEY = 'supabase:config';
 const LAST_SYNC_KEY = 'supabase:lastsync';
@@ -213,7 +214,8 @@ function rowFromCanvas(data: CanvasData, meta: CanvasMeta) {
     thumb_at: int(meta.thumbAt),
     order_index: int(meta.order),
     synced_at: new Date().toISOString(),
-    data,
+    // Les dataURL locales ne gonflent pas le JSONB (synchro Storage dans PR 2b).
+    data: stripRasterTiles(data as never) as typeof data,
   };
 }
 
@@ -387,7 +389,7 @@ async function runSync(): Promise<SyncResult> {
         continue;
       }
       if (decision === 'pull') {
-        await saveCanvas(remoteData);
+        await saveCanvas(keepLocalRasterTiles(remoteData as never, (await loadCanvas(rc.id)) as never) as typeof remoteData);
         pulled++;
         synced[rc.id] = remoteAt;
         logSync('reception', `Toile « ${remoteData.meta.name} »`);
@@ -395,7 +397,7 @@ async function runSync(): Promise<SyncResult> {
         // La distante est plus récente : la locale est d'abord sauvegardée en copie.
         const localData = await loadCanvas(rc.id);
         const copy = localData ? await saveConflictCopy(localData, 'locale') : null;
-        await saveCanvas(remoteData);
+        await saveCanvas(keepLocalRasterTiles(remoteData as never, localData as never) as typeof remoteData);
         pulled++;
         synced[rc.id] = remoteAt;
         logSync('conflit', `« ${remoteData.meta.name} » modifiée des deux côtés — gagnante : version distante (plus récente)` + (copy ? ` ; version locale sauvegardée sous « ${copy} »` : ''));

@@ -40,6 +40,8 @@ export interface AppSettings {
   zoomSensitivity: number;
   /** Affichage en zoom : lisse (vectoriel) ou pixélisé (pixels du document agrandis sans lissage). Affichage seul. */
   zoomRendering: 'smooth' | 'pixelated';
+  /** Calques normaux en pixels (tuiles 256 px, moteur expérimental). */
+  experimentalPixelLayers: boolean;
   // Interface
   showLayerInfo: boolean;
   uiAnimations: boolean;
@@ -93,6 +95,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   panSensitivity: 1,
   zoomSensitivity: 1,
   zoomRendering: 'smooth',
+  experimentalPixelLayers: false,
   // Interface
   showLayerInfo: true,
   uiAnimations: true,

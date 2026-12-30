@@ -355,6 +355,22 @@ export default function SettingsScreen() {
                   />
                   <Text style={styles.stabilizerValue}>{settings.strokeStabilizer ?? 0}%</Text>
                 </View>
+                <View style={styles.stabilizerRow}>
+                  <Text style={styles.stabilizerLabel}>Expansion du remplissage</Text>
+                  <Slider
+                    style={styles.stabilizerSlider}
+                    accessibilityLabel="Expansion du remplissage"
+                    minimumValue={0}
+                    maximumValue={5}
+                    step={1}
+                    value={settings.fillExpansion ?? 2}
+                    onSlidingComplete={v => updateSettings({ fillExpansion: Math.round(v) })}
+                    minimumTrackTintColor={theme.accent}
+                    maximumTrackTintColor={theme.surfaceBorder}
+                    thumbTintColor={theme.accent}
+                  />
+                  <Text style={styles.stabilizerValue}>{settings.fillExpansion ?? 2} px</Text>
+                </View>
                 <Divider theme={theme} />
                 <SensitivityRow
                   label="Sensibilité du déplacement"

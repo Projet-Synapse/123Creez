@@ -66,7 +66,8 @@ Ordres de grandeur : toile 2048×2048 = 64 tuiles max par calque, 16 Mo RAM brut
 - **Crayon** : dab crénelé (`aliased`, fait).
 - **Gomme** : destination-out sur les pixels (faite) — corrige naturellement le problème « je gomme puis je redessine ».
 - **Pipette** : lecture du pixel du calque (faite) ou du composé (étape 2).
-- **Seau** : remplissage par diffusion sur le composé/calque, tolérance (étape 4).
+- **Seau** : remplissage par diffusion sur le calque pixel, tolérance et expansion de 0 à 5 px sous les bords antialiasés (2 px par défaut, réglable dans Paramètres).
+- **Affichage** : les tuiles restent séparées au stockage et à la synchronisation ; elles sont regroupées en une seule image pour l'affichage, les vignettes et l'export PNG du vault, afin d'éviter les jointures.
 - Lasso / déplacer / transformer sur calque pixel : découpe de pixels + transformation Skia (étape 5).
 
 ## 6. Undo, zoom/rotation, mode pixellisé

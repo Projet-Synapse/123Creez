@@ -4,7 +4,7 @@
 import {
   TILE, RasterLayerData, Rgba, DabStyle,
   createRasterLayer, parseColor, stampSegment, floodFill,
-  compositeRasterLayer, samplePixel, pruneEmptyTiles, hashTile, tileKey,
+  compositeRasterLayer, samplePixel, pruneEmptyTiles, hashTile, tileKey, normalizeFillExpansion,
 } from './rasterTiles';
 
 export interface RasterState {
@@ -167,10 +167,11 @@ export async function applyFloodFillToRaster(
   opacity: number,
   codec: TileCodec,
   tolerance = 48,
+  expansion?: number,
 ): Promise<RasterState> {
   const layer = await loadTilesIntoLayer(state, Object.keys(state.tiles), codec);
   const dirty = new Set<string>();
-  const filled = floodFill(layer, x, y, parseColor(color), opacity, tolerance, dirty);
+  const filled = floodFill(layer, x, y, parseColor(color), opacity, tolerance, dirty, normalizeFillExpansion(expansion));
   if (filled === 0) return state;
   return commitDirtyTiles(state, layer, dirty, codec);
 }

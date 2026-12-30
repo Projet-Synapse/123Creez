@@ -7,6 +7,8 @@
 // view-shot — so it behaves identically in the browser and in Electron.
 import { Layer } from '@/contexts/CanvasContext';
 import { eraserSegments } from './eraserOrder';
+import { composeRasterDisplay } from './rasterComposite';
+import type { DisplayImage } from './rasterDisplay';
 
 function strokeLinecap(tool: string): 'square' | 'round' {
   return tool === 'pencil' ? 'square' : 'round';
@@ -44,13 +46,16 @@ export function buildCanvasSvg(
   canvasWidth: number,
   canvasHeight: number,
   background: 'white' | 'none' = 'white',
+  composites?: Map<Layer, DisplayImage>,
 ): string {
   const body: string[] = background === 'none'
     ? []
     : [`<rect x="0" y="0" width="${canvasWidth}" height="${canvasHeight}" fill="#ffffff"/>`];
 
   for (const layer of layers) {
-    if (!layer.visible || layer.strokes.length === 0) continue;
+    if (!layer.visible) continue;
+    const hasRaster = !!layer.raster?.tiles && Object.values(layer.raster.tiles).some(Boolean);
+    if (layer.strokes.length === 0 && !hasRaster) continue;
     const fills = layer.strokes.filter(s => s.tool === 'fill');
 
     // Images du calque : sous les traits (même ordre que CanvasArt).
@@ -102,7 +107,10 @@ export function buildCanvasSvg(
     // Tuiles pixel du calque (moteur de pixels).
     if (layer.raster?.tiles) {
       const t = layer.raster.tile || 256;
-      const tileImgs = Object.entries(layer.raster.tiles)
+      const composite = composites?.get(layer);
+      const tileImgs = composite
+        ? `<image href="${composite.url}" x="${composite.x}" y="${composite.y}" width="${composite.width}" height="${composite.height}" preserveAspectRatio="none"/>`
+        : Object.entries(layer.raster.tiles)
         .filter(([, url]) => typeof url === 'string' && url.length > 0)
         .map(([k, url]) => {
           const [tx, ty] = k.split(',').map(Number);
@@ -143,6 +151,16 @@ async function rasterizeSvg(svg: string, w: number, h: number, mime: string, qua
   return canvas.toDataURL(mime, quality);
 }
 
+async function prepareComposites(layers: Layer[]): Promise<Map<Layer, DisplayImage>> {
+  const result = new Map<Layer, DisplayImage>();
+  await Promise.all(layers.map(async layer => {
+    if (!layer.visible || !layer.raster?.tiles) return;
+    const image = await composeRasterDisplay(layer.raster);
+    if (image) result.set(layer, image);
+  }));
+  return result;
+}
+
 /** Rasterise le contenu en PNG pleine résolution (export dossier vault).
     transparentBg : aucune couche de fond — le PNG garde sa transparence. */
 export async function renderFullPng(
@@ -156,7 +174,7 @@ export async function renderFullPng(
     const cap = 4096;
     const w = Math.min(canvasWidth, cap);
     const h = Math.round(w * (canvasHeight / Math.max(1, canvasWidth)));
-    const svg = buildCanvasSvg(layers, canvasWidth, canvasHeight, transparentBg ? 'none' : 'white');
+    const svg = buildCanvasSvg(layers, canvasWidth, canvasHeight, transparentBg ? 'none' : 'white', await prepareComposites(layers));
     return await rasterizeSvg(svg, w, h, 'image/png', 1, transparentBg);
   } catch {
     return null;
@@ -173,7 +191,7 @@ export async function renderThumbnail(
   try {
     const w = Math.max(1, Math.round(Math.min(maxWidth, canvasWidth)));
     const h = Math.max(1, Math.round(w * (canvasHeight / Math.max(1, canvasWidth))));
-    const svg = buildCanvasSvg(layers, canvasWidth, canvasHeight);
+    const svg = buildCanvasSvg(layers, canvasWidth, canvasHeight, 'white', await prepareComposites(layers));
     return await rasterizeSvg(svg, w, h, 'image/jpeg', 0.8);
   } catch {
     return null;

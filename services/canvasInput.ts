@@ -195,8 +195,37 @@ export function shouldDeferStroke(opts: {
 }): boolean {
   if (opts.platformOS !== 'web') return true;
   const pt = (opts.pointerType ?? '').toLowerCase();
+  if (pt === 'mouse') return false;
   if (pt === 'touch' || pt === 'pen') return true;
   return opts.touchCount > 0;
+}
+
+/**
+ * Stabilisateur dépendant du temps et de la distance :
+ * - à 0 % : suit le point brut sans délai ;
+ * - entre 1 et 100 % : constante de temps bornée (tau ≤ 90 ms), donc même à
+ *   100 % le trait reste une courbe souple et ne s'écrase jamais en ligne droite ;
+ * - un déplacement rapide augmente légèrement la réactivité pour ne pas couper
+ *   excessivement les angles d'un geste vif.
+ */
+export function stabilizePoint(
+  prev: { x: number; y: number },
+  raw: { x: number; y: number },
+  stabilizer: number,
+  dtMs: number,
+): { x: number; y: number } {
+  const s = Math.max(0, Math.min(100, stabilizer));
+  if (s <= 0) return raw;
+  const dt = Math.max(1, Math.min(100, Number.isFinite(dtMs) ? dtMs : 16));
+  const tauMs = (s / 100) * 90;
+  let alpha = 1 - Math.exp(-dt / Math.max(1, tauMs));
+  const dist = Math.hypot(raw.x - prev.x, raw.y - prev.y);
+  if (dist > 20) alpha = Math.min(1, alpha + Math.min(0.25, (dist - 20) / 160));
+  alpha = Math.max(0.08, Math.min(1, alpha));
+  return {
+    x: prev.x + (raw.x - prev.x) * alpha,
+    y: prev.y + (raw.y - prev.y) * alpha,
+  };
 }
 
 /** Curseur horizontal : position (px) → valeur 0..1 bornée. */

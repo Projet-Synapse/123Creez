@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   pivotTranslate, screenToZone, zoneToScreen, zoomAboutAnchor,
   strokeGate, shouldCommitStroke, shouldDeferStroke, sliderValue,
-  strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit, resolveGrantPointers,
+  strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit, resolveGrantPointers, stabilizePoint,
   STROKE_START_DELAY_MS, STROKE_START_MOVE_PX,
 } from '../canvasInput';
 import { viewParams, docToScreen } from '../measureMath';
@@ -216,4 +216,21 @@ test('resolveGrantPointers : sur le web, un pointeur natif + identifier synthét
     }),
     false,
   );
+});
+
+test('shouldDeferStroke : souris web démarre immédiatement même si touchCount > 0', () => {
+  assert.equal(shouldDeferStroke({ platformOS: 'web', touchCount: 1, pointerType: 'mouse' }), false);
+  assert.equal(shouldDeferStroke({ platformOS: 'web', touchCount: 1, pointerType: 'touch' }), true);
+});
+
+test('stabilizePoint : suit le geste même à 100 % sans s écraser en ligne droite', () => {
+  const p0 = { x: 0, y: 0 };
+  // À 0 % : point brut exact
+  assert.deepEqual(stabilizePoint(p0, { x: 50, y: 80 }, 0, 16), { x: 50, y: 80 });
+  // À 100 % : progresse vers la cible (jamais bloqué à 0)
+  let cur = p0;
+  for (let i = 0; i < 10; i++) {
+    cur = stabilizePoint(cur, { x: 100, y: 50 }, 100, 16);
+  }
+  assert.ok(cur.x > 70 && cur.y > 35, `cur=${JSON.stringify(cur)}`);
 });

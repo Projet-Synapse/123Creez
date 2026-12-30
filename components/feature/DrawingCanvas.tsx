@@ -256,6 +256,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
   const activePointers = useRef(new Set<number>());
   const lastPointerType = useRef<string>('mouse');
   const lastPenPressure = useRef<number | undefined>(undefined);
+  const coalescedRef = useRef<Array<{ pageX: number; pageY: number; pressure?: number }>>([]);
   // Commit différé : sur Android, poser le 2e doigt déclenche parfois un
   // `release` du 1er geste *avant* le grant à deux doigts. On attend un
   // court instant pour pouvoir encore jeter le fragment.
@@ -920,7 +921,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
         // si un 2e doigt arrive, c'était un pinch/pan et rien n'est tracé.
         // Souris : immédiat.
         const ne = evt.nativeEvent as typeof evt.nativeEvent & { pointerType?: string };
-        if (shouldDeferStroke({ platformOS: Platform.OS, touchCount: ne.touches?.length ?? 0, pointerType: ne.pointerType })) {
+        if (shouldDeferStroke({ platformOS: Platform.OS, touchCount: ne.touches?.length ?? 0, pointerType: ne.pointerType ?? lastPointerType.current })) {
           pendingStroke.current = { t: Date.now(), points: [c], startPage: { x: pageX, y: pageY } };
           strokePhase.current = 'pending';
         } else {
@@ -1131,10 +1132,19 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
           else if (gate === 'cancel') { pendingStroke.current = null; strokePhase.current = null; }
           return;
         }
-        continueStrokeRef.current(c.x, c.y, lastPenPressure.current);
+        if (coalescedRef.current.length > 0) {
+          const batch = coalescedRef.current;
+          coalescedRef.current = [];
+          for (const cp of batch) {
+            const cc = toCanvasCoords(cp.pageX, cp.pageY);
+            continueStrokeRef.current(cc.x, cc.y, cp.pressure);
+          }
+        } else {
+          continueStrokeRef.current(c.x, c.y, lastPenPressure.current);
+        }
       },
 
-      onPanResponderRelease: () => {
+      onPanResponderRelease: (evt) => {
         clearPixelGestureTimer();
         const pixelWasLive = pixelGestureOnRef.current;
         setPixelGestureRef.current(false);
@@ -1196,6 +1206,10 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
           }
           // Tap bref à un doigt : le point voulu est tracé.
           if (pendingStroke.current) flushPendingStroke();
+          else if (evt?.nativeEvent?.pageX != null && evt?.nativeEvent?.pageY != null) {
+            const relPt = toCanvasCoords(evt.nativeEvent.pageX, evt.nativeEvent.pageY);
+            continueStrokeRef.current(relPt.x, relPt.y, lastPenPressure.current);
+          }
           // Commit différé : un release Android « fantôme » (2e doigt qui
           // arrive) peut encore annuler ce fragment via startPinch.
           scheduleEndStroke();
@@ -1439,6 +1453,8 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const on = (e: KeyboardEvent) => { shiftDownRef.current = e.shiftKey; altDownRef.current = e.altKey; };
+    const prevOverscroll = typeof document !== 'undefined' ? document.documentElement.style.overscrollBehavior : '';
+    if (typeof document !== 'undefined') document.documentElement.style.overscrollBehavior = 'none';
     const onPtrEnd = (e: PointerEvent) => { activePointers.current.delete(e.pointerId); };
     window.addEventListener('keydown', on);
     window.addEventListener('keyup', on);
@@ -1449,6 +1465,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
       window.removeEventListener('keyup', on);
       window.removeEventListener('pointerup', onPtrEnd);
       window.removeEventListener('pointercancel', onPtrEnd);
+      if (typeof document !== 'undefined') document.documentElement.style.overscrollBehavior = prevOverscroll;
     };
   }, []);
   // Changer de mode (distance/angle) repart d'une mesure vierge.
@@ -1498,7 +1515,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
   return (
     <View
       ref={containerRef}
-      style={[styles.container, { width, height }]}
+      style={[styles.container, { width, height }, Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as never) : null]}
       onLayout={() => {
         containerRef.current?.measure((_x, _y, w, h, pageX, pageY) => {
           containerLayout.current = { x: pageX, y: pageY, width: w, height: h };
@@ -1509,15 +1526,34 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
         lastPointerType.current = ne.pointerType ?? 'mouse';
         lastPenPressure.current = ne.pointerType === 'pen' && typeof ne.pressure === 'number' && ne.pressure > 0 ? ne.pressure : undefined;
         activePointers.current.add(ne.pointerId);
+        coalescedRef.current = [];
+        if (Platform.OS === 'web') {
+          try {
+            const el = e.currentTarget as unknown as { setPointerCapture?: (id: number) => void };
+            el?.setPointerCapture?.(ne.pointerId);
+          } catch { /* ignore */ }
+        }
         if (activePointers.current.size >= 2) {
           gestureInfo.current.maxTouches = Math.max(gestureInfo.current.maxTouches, activePointers.current.size);
           discardInProgressStroke();
         }
       }}
       onPointerMove={(e) => {
-        const ne = e.nativeEvent as unknown as { pointerType?: string; pressure?: number };
+        const ne = e.nativeEvent as unknown as {
+          pointerType?: string; pressure?: number; buttons?: number;
+          getCoalescedEvents?: () => Array<{ pageX: number; pageY: number; pointerType?: string; pressure?: number }>;
+        };
         if (ne.pointerType === 'pen' && typeof ne.pressure === 'number' && ne.pressure > 0) {
           lastPenPressure.current = ne.pressure;
+        }
+        if (Platform.OS === 'web' && isDrawing.current && !isPinching.current && typeof ne.getCoalescedEvents === 'function') {
+          const list = ne.getCoalescedEvents();
+          if (list && list.length > 1) {
+            for (const ce of list) {
+              const p = ce.pointerType === 'pen' && typeof ce.pressure === 'number' && ce.pressure > 0 ? ce.pressure : undefined;
+              coalescedRef.current.push({ pageX: ce.pageX, pageY: ce.pageY, pressure: p });
+            }
+          }
         }
       }}
       onPointerUp={(e) => { activePointers.current.delete(e.nativeEvent.pointerId); lastPenPressure.current = undefined; }}

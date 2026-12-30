@@ -1,6 +1,6 @@
 // Powered by OnSpace.AI
 import React, { useState } from 'react';
-import { View, StyleSheet, Pressable, Text, ScrollView, Modal } from 'react-native';
+import { View, StyleSheet, Pressable, Text, ScrollView, Modal, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useCanvas } from '@/hooks/useCanvas';
 import { useTheme } from '@/hooks/useTheme';
@@ -88,6 +88,19 @@ const ToolBar: React.FC<ToolBarProps> = ({
   const { theme } = useTheme();
   const isRight = position === 'right';
   const [popupOpen, setPopupOpen] = useState(false);
+  const [scrollHint, setScrollHint] = useState({ up: false, down: false });
+  const scrollMetrics = React.useRef({ y: 0, view: 0, content: 0 });
+  const refreshHint = () => {
+    const { y, view, content } = scrollMetrics.current;
+    const up = y > 4;
+    const down = content - view - y > 4;
+    setScrollHint(prev => (prev.up === up && prev.down === down ? prev : { up, down }));
+  };
+  const onToolScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
+    scrollMetrics.current = { y: contentOffset.y, view: layoutMeasurement.height, content: contentSize.height };
+    refreshHint();
+  };
   const activeToolMeta = TOOLS.find(t => t.id === activeTool);
   // Fond translucide (la toile passe dessous) — icônes et libellés restent
   // pleinement opaques : on ne touche jamais à `opacity` sur la barre.
@@ -172,7 +185,21 @@ const ToolBar: React.FC<ToolBarProps> = ({
       <View style={[styles.divider, { backgroundColor: theme.surfaceBorder }]} />
 
       {/* Tools */}
-      <ScrollView style={styles.toolScroll} showsVerticalScrollIndicator={false} contentContainerStyle={styles.toolGroup}>
+      <View style={styles.toolScroll}>
+      {scrollHint.up && (
+        <View pointerEvents="none" style={[styles.scrollHint, styles.scrollHintTop, { backgroundColor: chromeBg }]}>
+          <MaterialCommunityIcons name="chevron-up" size={16} color={theme.accent} />
+        </View>
+      )}
+      <ScrollView
+        style={{ flex: 1, width: '100%' }}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={onToolScroll}
+        onLayout={(e) => { scrollMetrics.current.view = e.nativeEvent.layout.height; refreshHint(); }}
+        onContentSizeChange={(_w, h) => { scrollMetrics.current.content = h; refreshHint(); }}
+        contentContainerStyle={styles.toolGroup}
+      >
         {TOOLS.map(tool => {
           const isActive = activeTool === tool.id;
           return (
@@ -198,6 +225,12 @@ const ToolBar: React.FC<ToolBarProps> = ({
           );
         })}
       </ScrollView>
+      {scrollHint.down && (
+        <View pointerEvents="none" style={[styles.scrollHint, styles.scrollHintBottom, { backgroundColor: chromeBg }]}>
+          <MaterialCommunityIcons name="chevron-down" size={16} color={theme.accent} />
+        </View>
+      )}
+      </View>
 
       <View style={[styles.divider, { backgroundColor: theme.surfaceBorder }]} />
 
@@ -242,7 +275,8 @@ const ToolBar: React.FC<ToolBarProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    width: 56,
+    width: '100%',
+    flex: 1,
     paddingVertical: Spacing.md,
     alignItems: 'center',
     gap: Spacing.xs,
@@ -257,6 +291,17 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
   },
+  scrollHint: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  scrollHintTop: { top: 0 },
+  scrollHintBottom: { bottom: 0 },
   toolGroup: {
     alignItems: 'center',
     gap: 2,
@@ -272,7 +317,7 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', gap: 2,
   },
   toolBtnActive: { backgroundColor: Colors.activeGlow },
-  toolLabel: { fontSize: 7, fontWeight: '500' },
+  toolLabel: { fontSize: 10, fontWeight: '600' },
   divider: {
     width: 32, height: 1,
     backgroundColor: Colors.surfaceBorder,

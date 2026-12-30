@@ -1,13 +1,13 @@
 // Powered by OnSpace.AI
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  View, StyleSheet, Dimensions, Pressable, Text, Animated as RNAnimated, Platform, Modal, ScrollView, AppState,
+  View, StyleSheet, Pressable, Text, Animated as RNAnimated, Platform, Modal, ScrollView, AppState, useWindowDimensions,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import Slider from '@react-native-community/slider';
+import Slider from '@/components/feature/AppSlider';
 import * as Sharing from 'expo-sharing';
 import { useAlert } from '@/template';
 import { useCanvas } from '@/hooks/useCanvas';
@@ -16,6 +16,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useAutomation } from '@/hooks/useAutomation';
 import DrawingCanvas, { DrawingCanvasHandle } from '@/components/feature/DrawingCanvas';
 import ToolBar from '@/components/feature/ToolBar';
+import BrushSideSliders from '@/components/feature/BrushSideSliders';
 import RightPanel from '@/components/feature/RightPanel';
 import LayerPanel from '@/components/feature/LayerPanel';
 import { floatingPanelSize } from '@/services/layerPanelLayout';
@@ -30,13 +31,14 @@ import { Colors, Spacing, Radius, FontSize } from '@/constants/theme';
 /** Délai d'inactivité avant la sauvegarde automatique après une modif. */
 const AUTOSAVE_DEBOUNCE_MS = 1200;
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+
 
 const TOPBAR_HEIGHT = 48;
 // 3 curseurs empilés (style IbisPaint X) : 3 × 36 px + marges.
-const BOTTOM_PANEL_HEIGHT = 124;
+const BOTTOM_PANEL_HEIGHT = 56;
 
 export default function EditorScreen() {
+  const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = useWindowDimensions();
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -65,6 +67,7 @@ export default function EditorScreen() {
   const [canvasTransparentBg, setCanvasTransparentBgState] = useState(false);
   // Dimensions logiques de la toile chargée → auto-ajustement du canvas.
   const [canvasContentSize, setCanvasContentSize] = useState<{ w: number; h: number } | null>(null);
+  const [canvasBox, setCanvasBox] = useState<{ w: number; h: number } | null>(null);
   // Plein écran de dessin : masque top bar, toolbar, panneaux — la toile
   // occupe tout ; le bouton flottant plein-écran sert de va-et-vient.
   const [fullDraw, setFullDraw] = useState(false);
@@ -440,7 +443,7 @@ export default function EditorScreen() {
 
       <View style={styles.workspace}>
         {!fullDraw && !toolbarRight && (
-          <View style={[styles.toolbarOverlay, { left: 0 }]}>
+          <View style={styles.toolbarDock}>
           <ToolBar
             onUndo={undo}
             onRedo={redo}
@@ -458,18 +461,28 @@ export default function EditorScreen() {
 
         <View style={styles.centerColumn}>
           {/* Canvas area */}
-          <View style={[styles.canvasWrapper, {
-            width: canvasWidth,
-            height: canvasHeight,
-            backgroundColor: workspaceBg,
-          }]}>
+          <View
+            style={[styles.canvasWrapper, {
+              width: '100%',
+              height: canvasHeight,
+              backgroundColor: workspaceBg,
+            }]}
+            onLayout={(e) => {
+              const { width: w, height: h } = e.nativeEvent.layout;
+              setCanvasBox(prev => (prev && Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { w, h }));
+            }}
+          >
             <View style={styles.canvasContainer}>
-              <DrawingCanvas ref={canvasRef} width={canvasWidth} height={canvasHeight} onZoomChange={setZoomPct} transparentBg={canvasTransparentBg} chromeInsetLeft={chrome.left} contentSize={canvasContentSize ? { width: canvasContentSize.w, height: canvasContentSize.h } : undefined} />
+              <DrawingCanvas ref={canvasRef} width={canvasBox?.w ?? Math.max(1, canvasWidth - (fullDraw ? 0 : 56))} height={canvasBox?.h ?? canvasHeight} onZoomChange={setZoomPct} transparentBg={canvasTransparentBg} chromeInsetLeft={0} contentSize={canvasContentSize ? { width: canvasContentSize.w, height: canvasContentSize.h } : undefined} />
             </View>
+
+            {!fullDraw && (
+              <BrushSideSliders right={(panelVisible ? panelWidth + 8 : 6) + (toolbarRight ? 0 : 0)} />
+            )}
 
             {/* Zoom controls — the only way to zoom for mouse/trackpad users,
                 who have no pinch gesture (touch users already have pinch). */}
-            <View style={[styles.zoomControls, { right: chrome.right + 12, backgroundColor: chromeBg, borderColor: theme.surfaceBorder }]}>
+            <View style={[styles.zoomControls, { left: 8, right: undefined, backgroundColor: chromeBg, borderColor: theme.surfaceBorder }]}>
               <Pressable
                 style={({ pressed }) => [styles.zoomBtn, pressed && { opacity: 0.6 }]}
                 onPress={() => canvasRef.current?.zoomOut()}
@@ -513,7 +526,7 @@ export default function EditorScreen() {
                   accessibilityLabel="Fermer les calques"
                 />
                 <View
-                  style={[styles.layersFloat, { width: layersFloat.width, left: Math.max(0, Math.round((canvasWidth - layersFloat.width) / 2)) }]}
+                  style={[styles.layersFloat, { width: layersFloat.width, left: Math.max(0, Math.round(((canvasBox?.w ?? canvasWidth) - layersFloat.width) / 2)) }]}
                   pointerEvents="box-none"
                 >
                   <LayerPanel
@@ -530,8 +543,8 @@ export default function EditorScreen() {
           {/* Bottom brush panel (masqué en plein écran) */}
           {!fullDraw && <RNAnimated.View style={[styles.bottomPanel, {
             height: expandedBottomHeight,
-            marginLeft: chrome.left,
-            marginRight: chrome.right,
+            marginLeft: 0,
+            marginRight: panelVisible ? panelWidth + 22 : 0,
             backgroundColor: theme.panelBg,
             borderTopColor: theme.surfaceBorder,
           }]}>
@@ -549,27 +562,9 @@ export default function EditorScreen() {
 
               {/* Curseurs empilés les uns au-dessus des autres (pleine largeur) */}
               <View style={styles.sliderStack}>
-              {/* Size slider inline */}
-              <View style={styles.sliderBlock}>
-                <Text style={[styles.sliderLabel, { color: theme.textMuted }]}>Taille</Text>
-                <View style={styles.sliderRow}>
-                  <Slider
-                    style={styles.slider}
-                    minimumValue={1}
-                    maximumValue={80}
-                    value={brushSize}
-                    onValueChange={setBrushSize}
-                    minimumTrackTintColor={theme.accent}
-                    maximumTrackTintColor={theme.surfaceBorder}
-                    thumbTintColor={theme.accent}
-                  />
-                  <Text style={[styles.sliderVal, { color: theme.textSecondary }]}>{Math.round(brushSize)}px</Text>
-                </View>
-              </View>
-
               {/* Stabilisateur inline — lisse le tracé au doigt */}
-              <View style={styles.sliderBlock}>
-                <Text style={[styles.sliderLabel, { color: theme.textMuted }]}>Stabil.</Text>
+              <View style={[styles.sliderBlock, panelVisible && SCREEN_WIDTH < 700 && styles.sliderBlockNarrow]}>
+                <Text style={[styles.sliderLabel, { color: theme.textMuted }, panelVisible && SCREEN_WIDTH < 700 && styles.sliderLabelNarrow]}>Stabil.</Text>
                 <View style={styles.sliderRow}>
                   <Slider
                     style={styles.slider}
@@ -583,24 +578,6 @@ export default function EditorScreen() {
                     thumbTintColor={theme.accent}
                   />
                   <Text style={[styles.sliderVal, { color: theme.textSecondary }]}>{settings.strokeStabilizer ?? 0}%</Text>
-                </View>
-              </View>
-
-              {/* Opacity slider inline */}
-              <View style={styles.sliderBlock}>
-                <Text style={[styles.sliderLabel, { color: theme.textMuted }]}>Opacité</Text>
-                <View style={styles.sliderRow}>
-                  <Slider
-                    style={styles.slider}
-                    minimumValue={0.05}
-                    maximumValue={1}
-                    value={brushOpacity}
-                    onValueChange={setBrushOpacity}
-                    minimumTrackTintColor={theme.accentGold}
-                    maximumTrackTintColor={theme.surfaceBorder}
-                    thumbTintColor={theme.accentGold}
-                  />
-                  <Text style={[styles.sliderVal, { color: theme.textSecondary }]}>{Math.round(brushOpacity * 100)}%</Text>
                 </View>
               </View>
 
@@ -753,7 +730,7 @@ export default function EditorScreen() {
         </Pressable>}
 
         {toolbarRight && !fullDraw && (
-          <View style={[styles.toolbarOverlay, { right: 0 }]}>
+          <View style={styles.toolbarDock}>
           <ToolBar
             onUndo={undo}
             onRedo={redo}
@@ -826,9 +803,10 @@ const styles = StyleSheet.create({
   centerColumn: { flex: 1, flexDirection: 'column', zIndex: 0 },
   // Barres posées au-dessus de la toile : pas d'elevation (son ombre se
   // verrait à travers le fond translucide sur Android), juste zIndex.
-  toolbarOverlay: {
-    position: 'absolute', top: 0, bottom: 0, width: TOOLBAR_WIDTH,
-    flexDirection: 'row', zIndex: 20,
+  toolbarDock: {
+    width: TOOLBAR_WIDTH,
+    flexDirection: 'row',
+    zIndex: 20,
   },
   panelOverlay: {
     position: 'absolute', top: 0, bottom: 0,
@@ -904,6 +882,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     height: 36,
     gap: 6,
+  },
+  sliderBlockNarrow: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    height: 52,
+    gap: 0,
+  },
+  sliderLabelNarrow: {
+    width: 'auto',
   },
   sliderRow: {
     flex: 1,

@@ -4,7 +4,7 @@ import {
   View, StyleSheet, Pressable, Text, TextInput,
   Modal, PanResponder, LayoutChangeEvent,
 } from 'react-native';
-import Slider from '@react-native-community/slider';
+import Slider from '@/components/feature/AppSlider';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Svg, { Circle, Path, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { useCanvas } from '@/hooks/useCanvas';

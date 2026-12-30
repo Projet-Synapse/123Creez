@@ -8,7 +8,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import Slider from '@react-native-community/slider';
+import Slider from '@/components/feature/AppSlider';
 import { SENSITIVITY_MIN, SENSITIVITY_MAX, clampSensitivity } from '@/services/gestureMath';
 import { useSettingsNavLayout } from '@/hooks/useSettingsNavLayout';
 import { useTheme } from '@/hooks/useTheme';

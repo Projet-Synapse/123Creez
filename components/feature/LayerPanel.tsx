@@ -7,7 +7,7 @@
 import React from 'react';
 import { View, StyleSheet, Text, Pressable, ScrollView, TextInput } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import Slider from '@react-native-community/slider';
+import Slider from '@/components/feature/AppSlider';
 import { useCanvas } from '@/hooks/useCanvas';
 import { useTheme } from '@/hooks/useTheme';
 import { pickImageAsDataUrl } from '@/services/pickImage';

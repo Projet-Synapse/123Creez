@@ -1,7 +1,7 @@
 // Powered by OnSpace.AI
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, Text, Pressable, LayoutChangeEvent } from 'react-native';
-import Slider from '@react-native-community/slider';
+import Slider from '@/components/feature/AppSlider';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Svg, { Defs, Path, Pattern, Rect } from 'react-native-svg';
 import { useCanvas } from '@/hooks/useCanvas';

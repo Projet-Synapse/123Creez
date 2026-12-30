@@ -113,7 +113,7 @@ const styles = StyleSheet.create({
     marginBottom: -1,
   },
   tabLabel: {
-    fontSize: 7.5,
+    fontSize: 10,
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.2,

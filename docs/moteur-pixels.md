@@ -37,7 +37,7 @@ Tuiles de **256 × 256 px**, RGBA 8 bits non prémultiplié, créées à la dema
 | Image entière par calque | simple | une retouche réécrit tout (2048² ≈ 16 Mo brut, 1–4 Mo PNG) ; synchro lourde |
 | **Tuiles** (recommandé) | on ne réécrit/synchronise que les tuiles modifiées ; vide gratuit ; mémoire maîtrisée | plus de fichiers, gestion des clés |
 | Pixels dans le JSON (base64) | aucune infra | jsonb de plusieurs Mo, chaque sauvegarde renvoie tout, lent à parser, limite de taille des requêtes |
-| **Supabase Storage** (recommandé) | binaire, CDN, upload par tuile, pas de gonflement de la table | nécessite un bucket + policies (SQL préparé : `supabase/brouillons/moteur-pixels-storage.sql`) |
+| **Supabase Storage** (recommandé) | binaire, CDN, upload par tuile, pas de gonflement de la table | nécessite un bucket + policies (SQL appliqué : `supabase/migrations/20261230182706_creez_tiles_storage.sql`) |
 
 Format : **WebP sans perte** (repli PNG) encodé par Skia (`image.encodeToBase64(ImageFormat.WEBP, 100)`). Une tuile typique de dessin : 5–40 Ko.
 
@@ -93,7 +93,7 @@ Ordres de grandeur : toile 2048×2048 = 64 tuiles max par calque, 16 Mo RAM brut
 
 1. **Cœur pixel local** (en cours) : tuiles, pinceau, crayon, gomme, pipette, undo par patch, tests Node. Puis rendu Skia d'un calque pixel *derrière le type « normal », derrière un réglage expérimental*, sauvegarde locale seulement. Testable : dessiner/gommer/undo sur un calque normal, sur téléphone et PC.
 2. **Rendu et performance** : composition Skia mixte pixel + vectoriel, zoom/rotation, Nearest, mode pixellisé natif, tamponnage GPU si besoin, miniatures/export par composition.
-3. **Stockage et synchro** : encodage WebP par tuile, fichiers locaux, bucket Storage (SQL prêt, à appliquer avec accord + sauvegarde), envoi/réception par hash.
+3. **Stockage et synchro** : encodage WebP par tuile, fichiers locaux, bucket Storage privé `creez-tiles` créé le 30/12/2026, accès limité aux fichiers de chaque utilisateur, envoi/réception par hash.
 4. **Outils** : pression, lissage, opacité par trait, seau, pipette sur composé, pinceaux supplémentaires.
 5. **Édition** : lasso/déplacer/transformer sur pixels, fusionner vers le bas, rastériser, dupliquer.
 6. **Finition** : garde-fous mémoire, version « lectrice » compatible, nettoyage, retrait du drapeau expérimental.

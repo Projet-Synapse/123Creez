@@ -1,5 +1,5 @@
--- BROUILLON — NE PAS APPLIQUER sans l'accord de Marianne (étape 3 du moteur
--- de pixels, docs/moteur-pixels.md). Sauvegarder la base avant.
+-- Migration appliquée le 30/12/2026 avec l'accord de Marianne, après sauvegarde.
+-- Ne pas réappliquer sur le projet de production (docs/moteur-pixels.md).
 -- Bucket privé pour les tuiles des calques pixel : <user_id>/<canvas_id>/<layer_id>/<tx>_<ty>_<hash>.webp
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('creez-tiles', 'creez-tiles', false, 2097152, array['image/webp', 'image/png'])

@@ -104,7 +104,7 @@ export function CanvasArt({
       paths = (
         <G key={id}>
           <Defs>
-            <Mask id={id} x="0" y="0" width={vbW} height={vbH}>
+            <Mask id={id} maskUnits="userSpaceOnUse" x="0" y="0" width={vbW} height={vbH}>
               <Rect x={0} y={0} width={vbW} height={vbH} fill="white" />
               {seg.erasers.map(stroke => {
                 const d = buildSvgPath(stroke, dx, dy);

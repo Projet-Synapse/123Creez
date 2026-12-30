@@ -18,7 +18,7 @@ import {
   scalePan, scalePinchRatio, scaleZoomStep, pixelViewEligible,
   touchAngle, rotateVec, unrotatePoint, snapAngle, normalizeAngle, ROTATE_DEADZONE_DEG,
 } from '@/services/gestureMath';
-import { screenToZone, zoomAboutAnchor, anchorTranslate, strokeGate, shouldCommitStroke, shouldDeferStroke, strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit, STROKE_START_DELAY_MS, type StrokePhase } from '@/services/canvasInput';
+import { screenToZone, zoomAboutAnchor, anchorTranslate, strokeGate, shouldCommitStroke, shouldDeferStroke, strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit, resolveGrantPointers, STROKE_START_DELAY_MS, type StrokePhase } from '@/services/canvasInput';
 import {
   capturePixelSnapshot, canRenderIncrementally, releasePixelSnapshotCache, disposePixelSnapshot,
   type PixelSnapshot,
@@ -739,21 +739,28 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
         // Un vrai nouveau geste à 1 doigt : on valide le trait précédent
         // (commit différé), sauf si un autre pointeur est encore actif
         // (2e doigt après un release Android « fantôme »).
-        const pid = (evt.nativeEvent as { pointerId?: number; identifier?: number }).pointerId
-          ?? (evt.nativeEvent as { identifier?: number }).identifier;
-        const alreadyTracked = pid != null && activePointers.current.has(pid);
+        const nativeEvt = evt.nativeEvent as unknown as { pointerId?: number; identifier?: number | string };
+        const rawId = nativeEvt.identifier;
+        const parsedId = typeof rawId === 'number' ? rawId : (rawId != null && rawId !== '' && !Number.isNaN(Number(rawId)) ? Number(rawId) : null);
+        const grantPtr = resolveGrantPointers({
+          platformOS: Platform.OS,
+          activePointers: activePointers.current,
+          nativePointerId: nativeEvt.pointerId,
+          nativeIdentifier: parsedId,
+        });
+        const { pid, alreadyTracked, effectiveActiveCount, shouldMutateSet } = grantPtr;
         if (touches.length >= 2 || !shouldFlushDeferredCommit({
           touchCount: touches.length,
-          activePointerCount: activePointers.current.size + (pid != null && !alreadyTracked ? 1 : 0),
+          activePointerCount: effectiveActiveCount,
           newPointerAlreadyTracked: alreadyTracked,
         })) {
           clearEndStrokeTimer();
-          if (pid != null) activePointers.current.add(pid);
+          if (shouldMutateSet && pid != null) activePointers.current.add(pid);
         } else {
           flushScheduledEndStroke();
           // Pointeurs périmés (pointerup manqué) : ne garder que celui-ci,
           // sinon le prochain trait seul serait pris pour un multi-touch.
-          if (pid != null) activePointers.current = new Set([pid]);
+          if (shouldMutateSet && pid != null) activePointers.current = new Set([pid]);
           else if (activePointers.current.size > 1) activePointers.current.clear();
         }
         // Vue pixélisée : on ne repasse au Svg en direct QUE pour un geste qui
@@ -1428,9 +1435,17 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const on = (e: KeyboardEvent) => { shiftDownRef.current = e.shiftKey; altDownRef.current = e.altKey; };
+    const onPtrEnd = (e: PointerEvent) => { activePointers.current.delete(e.pointerId); };
     window.addEventListener('keydown', on);
     window.addEventListener('keyup', on);
-    return () => { window.removeEventListener('keydown', on); window.removeEventListener('keyup', on); };
+    window.addEventListener('pointerup', onPtrEnd);
+    window.addEventListener('pointercancel', onPtrEnd);
+    return () => {
+      window.removeEventListener('keydown', on);
+      window.removeEventListener('keyup', on);
+      window.removeEventListener('pointerup', onPtrEnd);
+      window.removeEventListener('pointercancel', onPtrEnd);
+    };
   }, []);
   // Changer de mode (distance/angle) repart d'une mesure vierge.
   const changeMeasureMode = useCallback((m: MeasureMode) => {
@@ -1521,11 +1536,11 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({ width, height, o
           {/* Selection masks (outside = keep in place, inside = moves) */}
           {selection && (
             <Defs>
-              <Mask id={`${selMaskBase}-out`} x="0" y="0" width={contentW} height={contentH}>
+              <Mask id={`${selMaskBase}-out`} maskUnits="userSpaceOnUse" x="0" y="0" width={contentW} height={contentH}>
                 <Rect x={0} y={0} width={width} height={height} fill="white" />
                 <Polygon points={basePolygonPoints} fill="black" />
               </Mask>
-              <Mask id={`${selMaskBase}-in`} x="0" y="0" width={contentW} height={contentH}>
+              <Mask id={`${selMaskBase}-in`} maskUnits="userSpaceOnUse" x="0" y="0" width={contentW} height={contentH}>
                 <Rect x={0} y={0} width={width} height={height} fill="black" />
                 <Polygon points={selPolygonPoints} fill="white" />
               </Mask>

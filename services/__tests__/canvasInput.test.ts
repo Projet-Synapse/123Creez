@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   pivotTranslate, screenToZone, zoneToScreen, zoomAboutAnchor,
   strokeGate, shouldCommitStroke, shouldDeferStroke, sliderValue,
-  strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit,
+  strokePointerMovePx, secondPointerAction, shouldFlushDeferredCommit, resolveGrantPointers,
   STROKE_START_DELAY_MS, STROKE_START_MOVE_PX,
 } from '../canvasInput';
 import { viewParams, docToScreen } from '../measureMath';
@@ -141,4 +141,79 @@ test('pinch : le point de la toile sous les doigts reste sous les doigts (zoom +
     const back = zoneToScreen(p.x, p.y, tx, ty, s, w, h);
     assert.ok(Math.abs(back.x - mx) < 1e-9 && Math.abs(back.y - my) < 1e-9);
   }
+});
+
+test('resolveGrantPointers : sur le web, un pointeur natif + identifier synthétique compte pour 1', () => {
+  // Souris web : onPointerDown a ajouté pointerId=1, PanResponder reçoit identifier=0
+  const mouse = resolveGrantPointers({
+    platformOS: 'web',
+    activePointers: new Set([1]),
+    nativePointerId: undefined,
+    nativeIdentifier: 0,
+  });
+  assert.equal(mouse.shouldMutateSet, false);
+  assert.equal(mouse.alreadyTracked, true);
+  assert.equal(mouse.effectiveActiveCount, 1);
+  assert.equal(
+    shouldFlushDeferredCommit({
+      touchCount: 1,
+      activePointerCount: mouse.effectiveActiveCount,
+      newPointerAlreadyTracked: mouse.alreadyTracked,
+    }),
+    true,
+  );
+
+  // Doigt web (1 doigt) : pointerId=2, identifier=0
+  const touch1 = resolveGrantPointers({
+    platformOS: 'web',
+    activePointers: new Set([2]),
+    nativePointerId: undefined,
+    nativeIdentifier: 0,
+  });
+  assert.equal(touch1.alreadyTracked, true);
+  assert.equal(touch1.effectiveActiveCount, 1);
+  assert.equal(
+    shouldFlushDeferredCommit({
+      touchCount: 1,
+      activePointerCount: touch1.effectiveActiveCount,
+      newPointerAlreadyTracked: touch1.alreadyTracked,
+    }),
+    true,
+  );
+
+  // 2 doigts sur le web : pointerId=2 et 3 déjà actifs -> bloque le trait (pinch/pan)
+  const touch2 = resolveGrantPointers({
+    platformOS: 'web',
+    activePointers: new Set([2, 3]),
+    nativePointerId: undefined,
+    nativeIdentifier: 1,
+  });
+  assert.equal(touch2.effectiveActiveCount, 2);
+  assert.equal(
+    shouldFlushDeferredCommit({
+      touchCount: 1,
+      activePointerCount: touch2.effectiveActiveCount,
+      newPointerAlreadyTracked: touch2.alreadyTracked,
+    }),
+    false,
+  );
+
+  // Natif (Android) : 2e doigt non suivi après release fantôme -> compte pour 2
+  const android2 = resolveGrantPointers({
+    platformOS: 'android',
+    activePointers: new Set([1]),
+    nativePointerId: undefined,
+    nativeIdentifier: 2,
+  });
+  assert.equal(android2.shouldMutateSet, true);
+  assert.equal(android2.alreadyTracked, false);
+  assert.equal(android2.effectiveActiveCount, 2);
+  assert.equal(
+    shouldFlushDeferredCommit({
+      touchCount: 1,
+      activePointerCount: android2.effectiveActiveCount,
+      newPointerAlreadyTracked: android2.alreadyTracked,
+    }),
+    false,
+  );
 });

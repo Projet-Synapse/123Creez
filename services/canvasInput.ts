@@ -120,6 +120,52 @@ export function secondPointerAction(phase: StrokePhase): SecondPointerAction {
  * « fantôme » possible). On ne valide le trait précédent que si rien n'indique
  * un 2e doigt encore actif.
  */
+/**
+ * Résout l'état des pointeurs actifs lors d'un `onPanResponderGrant`.
+ * Sur le web (react-native-web), `onPointerDown` enregistre `PointerEvent.pointerId`
+ * (ex. 1 pour la souris, 2+ au doigt) alors que PanResponder transmet un `identifier`
+ * synthétique (0 pour la souris) issu d'un autre espace d'identifiants. Mélanger les
+ * deux faisait compter un seul pointeur comme deux et annulait tout tracé.
+ */
+export function resolveGrantPointers(opts: {
+  platformOS: string;
+  activePointers: ReadonlySet<number>;
+  nativePointerId?: number | null;
+  nativeIdentifier?: number | null;
+}): {
+  pid: number | null;
+  alreadyTracked: boolean;
+  effectiveActiveCount: number;
+  shouldMutateSet: boolean;
+} {
+  if (opts.platformOS === 'web') {
+    if (opts.nativePointerId != null) {
+      const alreadyTracked = opts.activePointers.has(opts.nativePointerId);
+      return {
+        pid: opts.nativePointerId,
+        alreadyTracked,
+        effectiveActiveCount: opts.activePointers.size + (alreadyTracked ? 0 : 1),
+        shouldMutateSet: true,
+      };
+    }
+    const size = opts.activePointers.size;
+    return {
+      pid: null,
+      alreadyTracked: size === 1,
+      effectiveActiveCount: size,
+      shouldMutateSet: false,
+    };
+  }
+  const pid = opts.nativePointerId ?? opts.nativeIdentifier ?? null;
+  const alreadyTracked = pid != null && opts.activePointers.has(pid);
+  return {
+    pid,
+    alreadyTracked,
+    effectiveActiveCount: opts.activePointers.size + (pid != null && !alreadyTracked ? 1 : 0),
+    shouldMutateSet: true,
+  };
+}
+
 export function shouldFlushDeferredCommit(opts: {
   touchCount: number;
   activePointerCount: number;

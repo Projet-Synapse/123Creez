@@ -84,7 +84,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // Tools
   cursorStyle: 'ring',
   pressureCurve: 'linear',
-  strokeStabilizer: 0,
+  strokeStabilizer: 15,
   shapeKind: 'line',
   undoTwoFingerTap: true,
   rotateTwoFingers: true,

@@ -10,6 +10,7 @@ import {
   rasterizeStrokesIntoRaster, mergeRasterStates, sampleRasterStatePixel, primeRasterCache,
 } from '@/services/rasterState';
 import { rgbaToHex } from '@/services/rasterTiles';
+import { stabilizePoint } from '@/services/canvasInput';
 import { tileCodec } from '@/services/rasterCodec';
 
 /** Forme géométrique posée par l'outil Formes (rendu SVG dédié, pas un
@@ -198,6 +199,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   // 0 = le trait suit le doigt brut ; 100 = très lissé (et légèrement retardé).
   const stabilizer = Math.max(0, Math.min(100, settings.strokeStabilizer ?? 0));
   const smoothPointRef = useRef<{ x: number; y: number } | null>(null);
+  const lastSmoothTsRef = useRef<number>(0);
   const pixelLayersRef = useRef(false);
   pixelLayersRef.current = settings.experimentalPixelLayers === true;
   const pressureCurveRef = useRef('linear');
@@ -337,6 +339,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   const beginStroke = useCallback((x: number, y: number, sizeScale = 1, pressure?: number) => {
     discardStrokeRef.current = false;
     smoothPointRef.current = { x, y };
+    lastSmoothTsRef.current = Date.now();
     lastRawPointRef.current = { x, y };
     if (activeTool === 'fill' || activeTool === 'lasso' || activeTool === 'move' || activeTool === 'pick' || activeTool === 'eyedropper' || activeTool === 'rectselect' || activeTool === 'shape' || activeTool === 'text' || activeTool === 'transform') return;
     commitSelection();
@@ -360,9 +363,11 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     if (!stroke) return;
     lastRawPointRef.current = { x, y };
     if (stabilizer > 0) {
-      const a = 1 - stabilizer / 100;
+      const now = Date.now();
+      const dt = Math.max(1, now - (lastSmoothTsRef.current || now));
+      lastSmoothTsRef.current = now;
       const sp = smoothPointRef.current ?? { x, y };
-      smoothPointRef.current = { x: sp.x + (x - sp.x) * a, y: sp.y + (y - sp.y) * a };
+      smoothPointRef.current = stabilizePoint(sp, { x, y }, stabilizer, dt);
       const p = smoothPointRef.current;
       stroke.points.push(pressure != null ? { x: p.x, y: p.y, pressure } : { x: p.x, y: p.y });
     } else {

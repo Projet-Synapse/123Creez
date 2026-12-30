@@ -92,7 +92,7 @@ export function buildCanvasSvg(
         .filter(Boolean)
         .join('');
       inner =
-        `<defs><mask id="${maskId}" x="0" y="0" width="${canvasWidth}" height="${canvasHeight}">` +
+        `<defs><mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${canvasWidth}" height="${canvasHeight}">` +
         `<rect x="0" y="0" width="${canvasWidth}" height="${canvasHeight}" fill="white"/>${cuts}` +
         `</mask></defs><g mask="url(#${maskId})">${inner}</g>`;
     });

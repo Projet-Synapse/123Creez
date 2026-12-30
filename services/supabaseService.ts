@@ -23,7 +23,8 @@ import {
 import { toMs, decideCanvas, retryDelayMs, isPermanentSyncError, conflictCopyName } from '@/services/syncDecide';
 import { logSync, setSyncStatus, getPause, setPause, clearPause } from '@/services/syncLog';
 import { LayerGroup } from '@/contexts/CanvasContext';
-import { stripRasterTiles, keepLocalRasterTiles } from '@/services/rasterState';
+import { stripRasterTiles } from '@/services/rasterState';
+import { TILES_BUCKET, TileStorageAdapter, uploadCanvasTiles, downloadCanvasTiles } from '@/services/rasterSync';
 
 const CONFIG_KEY = 'supabase:config';
 const LAST_SYNC_KEY = 'supabase:lastsync';
@@ -194,6 +195,24 @@ export async function recordTombstone(kind: 'canvas' | 'folder', id: string): Pr
   // Plafond : 500 entrées, les plus anciennes sautent (le push les vide).
   await AsyncStorage.setItem(TOMBSTONES_KEY, JSON.stringify(list.slice(-500)));
   await AsyncStorage.removeItem(SYNCED_KEY + ':' + id);
+}
+
+function makeTileStorage(supabase: SupabaseClient): TileStorageAdapter {
+  const bucket = supabase.storage.from(TILES_BUCKET);
+  return {
+    async upload(path, bytes, contentType) {
+      const { error } = await bucket.upload(path, bytes, { contentType, upsert: false });
+      return { error: error ? { message: error.message, statusCode: (error as { statusCode?: string | number }).statusCode } : null };
+    },
+    async download(path) {
+      const { data, error } = await bucket.download(path);
+      if (error || !data) {
+        return { data: null, error: error ? { message: error.message, statusCode: (error as { statusCode?: string | number }).statusCode } : null };
+      }
+      const ab = await data.arrayBuffer();
+      return { data: new Uint8Array(ab), error: null };
+    },
+  };
 }
 
 function rowFromCanvas(data: CanvasData, meta: CanvasMeta) {
@@ -389,7 +408,9 @@ async function runSync(): Promise<SyncResult> {
         continue;
       }
       if (decision === 'pull') {
-        await saveCanvas(keepLocalRasterTiles(remoteData as never, (await loadCanvas(rc.id)) as never) as typeof remoteData);
+        const localExisting = await loadCanvas(rc.id);
+        const { merged } = await downloadCanvasTiles(makeTileStorage(supabase), remoteData as never, localExisting as never);
+        await saveCanvas(merged as typeof remoteData);
         pulled++;
         synced[rc.id] = remoteAt;
         logSync('reception', `Toile « ${remoteData.meta.name} »`);
@@ -397,7 +418,8 @@ async function runSync(): Promise<SyncResult> {
         // La distante est plus récente : la locale est d'abord sauvegardée en copie.
         const localData = await loadCanvas(rc.id);
         const copy = localData ? await saveConflictCopy(localData, 'locale') : null;
-        await saveCanvas(keepLocalRasterTiles(remoteData as never, localData as never) as typeof remoteData);
+        const { merged } = await downloadCanvasTiles(makeTileStorage(supabase), remoteData as never, localData as never);
+        await saveCanvas(merged as typeof remoteData);
         pulled++;
         synced[rc.id] = remoteAt;
         logSync('conflit', `« ${remoteData.meta.name} » modifiée des deux côtés — gagnante : version distante (plus récente)` + (copy ? ` ; version locale sauvegardée sous « ${copy} »` : ''));
@@ -419,7 +441,11 @@ async function runSync(): Promise<SyncResult> {
     for (const meta of toPush) {
       const data = await loadCanvas(meta.id);
       if (!data) continue;
-      const row = { owner_id: ownerId, ...rowFromCanvas({ ...data, groups: data.groups ?? [] }, meta) };
+      const tileSync = await uploadCanvasTiles(makeTileStorage(supabase), ownerId, { ...data, groups: data.groups ?? [] } as never);
+      if (tileSync.uploaded > 0) {
+        await saveCanvas(tileSync.updatedLocal as typeof data);
+      }
+      const row = { owner_id: ownerId, ...rowFromCanvas(tileSync.dataForRemote as typeof data, meta) };
       const { error } = await supabase.schema(SCHEMA).from('canvases').upsert(row);
       if (!error) {
         pushed++;

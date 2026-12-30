@@ -8,6 +8,7 @@ import { Svg, Path, Rect, Defs, Mask, G, Pattern, Ellipse, Text as SvgText, Imag
 import { StrokePath, LayerImage } from '@/contexts/CanvasContext';
 import { eraserSegments } from '@/services/eraserOrder';
 import { buildSvgPath } from '@/services/strokePath';
+import RasterLayerImage from '@/components/feature/RasterLayerImage';
 
 // Réexporté : DrawingCanvas l'importe d'ici.
 export { buildSvgPath };
@@ -25,7 +26,7 @@ interface LayerLike {
   images?: (LayerImage & { angle?: number })[];
   shapes?: { id: string; kind: 'line' | 'rect' | 'ellipse'; x: number; y: number; w: number; h: number; color: string; size: number; opacity: number; fill: boolean }[];
   texts?: { id: string; x: number; y: number; value: string; size: number; color: string; opacity: number }[];
-  raster?: { tile: number; tiles?: Record<string, string> };
+  raster?: { tile: number; w?: number; h?: number; tiles?: Record<string, string> };
 }
 
 interface CanvasArtProps {
@@ -150,23 +151,8 @@ export function CanvasArt({
             />
           );
         })}
-        {/* Calque pixel : une image PNG par tuile de 256 px. */}
-        {layer.raster?.tiles && Object.entries(layer.raster.tiles).map(([k, url]) => {
-          if (!url) return null;
-          const [tx, ty] = k.split(',').map(Number);
-          const t = layer.raster!.tile || 256;
-          return (
-            <SvgImage
-              key={`px-${k}`}
-              href={{ uri: url }}
-              x={tx * t + dx}
-              y={ty * t + dy}
-              width={t}
-              height={t}
-              preserveAspectRatio="none"
-            />
-          );
-        })}
+        {/* Calque pixel : tuiles regroupées uniquement pour l'affichage, sans jointures. */}
+        {layer.raster?.tiles && <RasterLayerImage raster={layer.raster} dx={dx} dy={dy} />}
                 {/* Formes géométriques (outil Formes), sous les traits. */}
         {(layer.shapes ?? []).map(sh => {
           if (sh.kind === 'line') {

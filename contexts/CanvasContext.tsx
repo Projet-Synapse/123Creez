@@ -204,6 +204,8 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   pixelLayersRef.current = settings.experimentalPixelLayers === true;
   const pressureCurveRef = useRef('linear');
   pressureCurveRef.current = settings.pressureCurve ?? 'linear';
+  const fillExpansionRef = useRef<number | undefined>(settings.fillExpansion);
+  fillExpansionRef.current = settings.fillExpansion;
   const docSizeRef = useRef({ w: 1080, h: 1920 });
   const setDocSize = useCallback((w: number, h: number) => {
     if (w > 0 && h > 0) docSizeRef.current = { w: Math.round(w), h: Math.round(h) };
@@ -581,7 +583,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       enqueueRasterOp(async () => {
         const cur = layersRef.current.find(l => l.id === layerId);
         if (!cur?.raster) return;
-        const next = await applyFloodFillToRaster(cur.raster, x, y, color, brushOpacity, tileCodec);
+        const next = await applyFloodFillToRaster(cur.raster, x, y, color, brushOpacity, tileCodec, 48, fillExpansionRef.current);
         if (next === cur.raster) return;
         setLayers(ls => {
           saveHistory(ls);

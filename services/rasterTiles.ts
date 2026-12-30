@@ -167,6 +167,14 @@ export function samplePixel(layer: RasterLayerData, x: number, y: number): Rgba 
   return { r: t[i], g: t[i + 1], b: t[i + 2], a: t[i + 3] };
 }
 
+/** Expansion par défaut du pot de peinture, en pixels du document. */
+export const DEFAULT_FILL_EXPANSION = 2;
+
+export function normalizeFillExpansion(n?: number): number {
+  if (n == null || !Number.isFinite(n)) return DEFAULT_FILL_EXPANSION;
+  return Math.max(0, Math.min(5, Math.round(n)));
+}
+
 /** Remplissage d'une zone fermée par scanline (pot de peinture pixel).
     Retourne le nombre de pixels modifiés. */
 export function floodFill(
@@ -177,6 +185,7 @@ export function floodFill(
   opacity = 1,
   tolerance = 48,
   dirty?: Set<string>,
+  expansion = DEFAULT_FILL_EXPANSION,
 ): number {
   const sx = Math.floor(startX);
   const sy = Math.floor(startY);
@@ -268,6 +277,137 @@ export function floodFill(
         else if (spanBelow && !dn) spanBelow = false;
       }
       x++;
+    }
+  }
+
+  // Expansion limitée aux bords de la zone : le remplissage passe SOUS le
+  // contour pour conserver la couleur du trait et supprimer le liseré.
+  const grow = Number.isFinite(expansion) ? Math.max(0, Math.min(5, Math.round(expansion))) : 0;
+  if (grow > 0 && filled > 0) {
+    const transparentTarget = target.a <= tolerance;
+    const difference = (p: Rgba): number => {
+      if (transparentTarget) return p.a;
+      return Math.max(
+        Math.abs(p.r - target.r),
+        Math.abs(p.g - target.g),
+        Math.abs(p.b - target.b),
+        Math.abs(p.a - target.a),
+      );
+    };
+    const originalDiff = new Map<number, number>();
+    const barriers = new Set<number>();
+    const expanded: { x: number; y: number; p: Rgba }[] = [];
+    // Frontière initiale de la zone remplie.
+    let frontier: number[] = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (visited[idx] !== 1) continue;
+        if (
+          (x > 0 && visited[idx - 1] === 0) ||
+          (x + 1 < w && visited[idx + 1] === 0) ||
+          (y > 0 && visited[idx - w] === 0) ||
+          (y + 1 < h && visited[idx + w] === 0) ||
+          (x > 0 && y > 0 && visited[idx - w - 1] === 0) ||
+          (x + 1 < w && y > 0 && visited[idx - w + 1] === 0) ||
+          (x > 0 && y + 1 < h && visited[idx + w - 1] === 0) ||
+          (x + 1 < w && y + 1 < h && visited[idx + w + 1] === 0)
+        ) frontier.push(idx);
+      }
+    }
+    const originalDifference = (idx: number): number => originalDiff.get(idx) ?? 0;
+    for (let step = 0; step < grow && frontier.length > 0; step++) {
+      const next: number[] = [];
+      for (const idx of frontier) {
+        const x = idx % w;
+        const y = (idx - x) / w;
+        const fromExpanded = visited[idx] === 2;
+        if (fromExpanded && barriers.has(idx)) continue;
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            if (ox === 0 && oy === 0) continue;
+            const nx = x + ox, ny = y + oy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            const ni = ny * w + nx;
+            if (visited[ni] !== 0) continue;
+            // Ne pas franchir la limite vers l'autre côté d'un contour fin.
+            if (matches(nx, ny)) continue;
+            const p = samplePixel(layer, nx, ny);
+            const d = difference(p);
+            if (fromExpanded && d + 8 < originalDifference(idx)) continue;
+            visited[ni] = 2;
+            originalDiff.set(ni, d);
+            expanded.push({ x: nx, y: ny, p });
+            if (transparentTarget ? p.a >= 250 : d >= 250) barriers.add(ni);
+            next.push(ni);
+          }
+        }
+      }
+      frontier = next;
+    }
+
+    const saved = new Map<number, Rgba>();
+    for (const e of expanded) saved.set(e.y * w + e.x, e.p);
+
+    for (const { x, y, p } of expanded) {
+      const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+      const tile = getTile(layer, tx, ty, true)!;
+      const i = ((y - ty * TILE) * TILE + (x - tx * TILE)) * 4;
+      let out: Rgba = p;
+      if (p.a < 255) {
+        // Destination-over : le contour reste au-dessus du remplissage.
+        const dA = p.a / 255;
+        const under = srcA * (1 - dA);
+        const a = dA + under;
+        if (a > 0) {
+          out = {
+            r: Math.round((p.r * dA + fill.r * under) / a),
+            g: Math.round((p.g * dA + fill.g * under) / a),
+            b: Math.round((p.b * dA + fill.b * under) / a),
+            a: Math.round(a * 255),
+          };
+        }
+      } else if (!transparentTarget) {
+        // Contour antialiasé sur fond opaque : remplacer la part de couleur
+        // du fond en conservant la part du contour.
+        let contour = p;
+        let strongest = difference(p);
+        for (let oy = -grow; oy <= grow; oy++) {
+          for (let ox = -grow; ox <= grow; ox++) {
+            const nx = x + ox, ny = y + oy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            if (visited[ny * w + nx] === 1) continue;
+            const q = saved.get(ny * w + nx) ?? samplePixel(layer, nx, ny);
+            if (q.a < 255) continue;
+            const d = difference(q);
+            if (d > strongest) { strongest = d; contour = q; }
+          }
+        }
+        const vr = contour.r - target.r, vg = contour.g - target.g, vb = contour.b - target.b;
+        const len = vr * vr + vg * vg + vb * vb;
+        if (len > 0) {
+          const k = Math.max(0, Math.min(1,
+            ((p.r - target.r) * vr + (p.g - target.g) * vg + (p.b - target.b) * vb) / len));
+          if (k < 1) {
+            const mix = (pv: number, tv: number, fv: number) =>
+              Math.max(0, Math.min(255, Math.round(pv + (fv - tv) * (1 - k) * srcA)));
+            out = {
+              r: mix(p.r, target.r, fill.r),
+              g: mix(p.g, target.g, fill.g),
+              b: mix(p.b, target.b, fill.b),
+              a: 255,
+            };
+          }
+        }
+      }
+      if (out.r !== p.r || out.g !== p.g || out.b !== p.b || out.a !== p.a) {
+        tile[i] = out.r;
+        tile[i + 1] = out.g;
+        tile[i + 2] = out.b;
+        tile[i + 3] = out.a;
+        dirty?.add(tileKey(tx, ty));
+        filled++;
+      }
     }
   }
   return filled;

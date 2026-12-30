@@ -23,6 +23,8 @@ export interface AppSettings {
   pressureCurve: string;
   /** Stabilisateur du tracé (0-100) : lissage exponentiel des points. */
   strokeStabilizer: number;
+  /** Expansion du remplissage sous les bords antialiasés, en px (0-5). */
+  fillExpansion?: number;
   /** Forme de l'outil Formes (ligne / rectangle / ellipse). */
   shapeKind: 'line' | 'rect' | 'ellipse';
   /** Gestes de la zone de dessin (style IbisPaint). */
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cursorStyle: 'ring',
   pressureCurve: 'linear',
   strokeStabilizer: 15,
+  fillExpansion: 2,
   shapeKind: 'line',
   undoTwoFingerTap: true,
   rotateTwoFingers: true,
